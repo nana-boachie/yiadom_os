@@ -1,6 +1,7 @@
 //! run: starts other programs and waits for them (the spawn and wait calls).
 //!   run hello a , primes 1000          one after another
 //!   run -p primes 9000000 , primes 9000000   at the same time
+//!   run -C /etc ls , cat motd           in another folder (change_dir)
 #![no_std]
 #![no_main]
 
@@ -16,10 +17,20 @@ fn report(command: &str, code: i32) {
 }
 
 fn main(args: Args) -> i32 {
-    let parallel = args.len() > 1 && args.get(1) == "-p";
-    let first = if parallel { 2 } else { 1 };
+    let mut first = 1;
+    if args.get(first) == "-C" {
+        if let Err(code) = change_dir(args.get(first + 1)) {
+            fail("run", args.get(first + 1), code);
+            return 1;
+        }
+        first += 2; // the programs it starts begin in that folder too
+    }
+    let parallel = args.get(first) == "-p";
+    if parallel {
+        first += 1;
+    }
     if args.len() <= first {
-        print("usage: run [-p] program args [, program args ...]\n");
+        print("usage: run [-C folder] [-p] program args [, program args ...]\n");
         print("  Runs each program in turn; -p runs them all at the same time.\n");
         return 1;
     }

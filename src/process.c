@@ -10,6 +10,7 @@
 #include "paging.h"
 #include "pipe.h"
 #include "pmm.h"
+#include "rtc.h"
 #include "task.h"
 #include "timer.h"
 
@@ -26,7 +27,8 @@ enum {
     SYS_EXIT, SYS_WRITE, SYS_READ_LINE, SYS_GET_KEY, SYS_SLEEP, SYS_TIME,
     SYS_GETPID, SYS_SBRK, SYS_READ_FILE, SYS_WRITE_FILE, SYS_APPEND_FILE,
     SYS_SPAWN, SYS_WAIT, SYS_OPEN, SYS_CLOSE, SYS_READ, SYS_WRITE_TO, SYS_SEEK, SYS_STAT,
-    SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR,
+    SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR, SYS_DATE, SYS_CHANGE_DIR,
+    SYS_CURRENT_DIR,
 };
 
 /* An open file or folder. Folders are read one entry at a time. */
@@ -1145,6 +1147,30 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
     case SYS_REMOVE:
     case SYS_RENAME:
         result = path_call(me, frame->eax, a, b);
+        break;
+    case SYS_DATE: { /* year, month, day, hour, minute, second, weekday */
+        struct rtc_time now;
+        rtc_read(&now);
+        if (user_range(a, sizeof now)) {
+            memcpy((void *)a, &now, sizeof now);
+            result = 0;
+        }
+        break;
+    }
+    case SYS_CHANGE_DIR: { /* the program's own folder; the shell's stays */
+        const char *path = user_path(a);
+        struct fs_node *dir = path ? fs_lookup(folder(me), path) : 0;
+        result = !dir ? -FS_NOT_FOUND : !dir->is_dir ? -FS_NOT_DIR : 0;
+        if (!result)
+            fs_path(dir, me->cwd, sizeof me->cwd);
+        break;
+    }
+    case SYS_CURRENT_DIR: /* copies the folder's path; returns its length */
+        if (user_range(a, b) && b) {
+            fs_path(folder(me), me->cwd, sizeof me->cwd);
+            strlcopy((char *)a, me->cwd, b);
+            result = (int32_t)strlen(me->cwd);
+        }
         break;
     case SYS_COLOR: /* only when writing to the screen */
         if (!me->pipe_out && !output_owner(me) && !(console_capturing() && me->group >= capture_from))

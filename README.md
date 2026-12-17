@@ -172,7 +172,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `guess` | Reading typed input: a number-guessing game |
 | `primes [-l] [limit]` | A CPU-bound program; the timer still preempts it. `-l` lists every prime |
 | `crashme null\|kernel\|port\|halt\|divide\|stack\|pointer` | Each kind of fault stops only the program |
-| `run [-p] prog args , prog args ...` | Starting programs from a program (spawn and wait); `-p` runs them at the same time |
+| `run [-C folder] [-p] prog args , prog args ...` | Starting programs from a program (spawn and wait); `-p` runs them at the same time, `-C` in another folder |
 | `grep [-v] [-i] [-c] text` | Lines containing `text`; `-v` the others, `-i` any case, `-c` just count |
 | `head [-n N]`, `tail [-n N]` | The first or last N lines (10 by default) |
 | `sort [-r] [-n]` | Lines in order; `-n` by number, `-r` reversed |
@@ -182,6 +182,8 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `cat [file...]`, `wc [file...]` | Files by handle, or the input when given no file |
 | `cp`, `mv`, `rm [-r]`, `mkdir [-p]`, `touch`, `write file text` | Changing files and folders |
 | `echo text...` | Prints its arguments |
+| `cal [month year]` | A calendar from the real-time clock, today highlighted |
+| `find [folder] [text]` | Every path below a folder whose name contains `text` |
 
 Each program's first `//!` line is its help: `help ls` shows it.
 
@@ -212,7 +214,7 @@ pipe), `read_line` (None at the end of input), `read_input`,
 `File` (`open` with `READ_ONLY`, `WRITE_ONLY`, `CREATE`, `TRUNCATE`,
 `APPEND`; `read`, `write`, `seek`, `next_entry` for folders; closed when
 dropped), `stat`, `make_dir`, `remove`, `rename`, `error_text`, `fail`,
-`set_color`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
+`set_color`, `date`, `change_dir`, `current_dir`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
 `parse_int`, `has_flag`, `option_num`, `join_path`, `base_name` and `exit`. It avoids `core::fmt` to keep
 programs to a few KiB.
 
@@ -242,6 +244,9 @@ eax, -1 on error):
 | 19 | read_dir | folder handle, entry; 1 per entry, 0 after the last |
 | 20, 21, 22 | make_dir, remove, rename | path; path, recursive; from, to |
 | 23 | color | text color, when the output is the screen |
+| 24 | date | buffer for year, month, day, hour, minute, second, weekday |
+| 25 | change_dir | path: the program's own folder (programs it starts begin there) |
+| 26 | current_dir | buffer, capacity; returns the path's length |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -377,12 +382,12 @@ physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
 filesystem saved to disk, the real-time clock, an interactive shell, vi,
 Rust programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
-handles (`ls`, `cat` and the other file tools are programs), and scripts.
+handles (`ls`, `cat` and the other file tools are programs), scripts, and
+date and folder calls for programs.
 
 Next:
 
-1. Programs that know the date and can change folder.
-2. A PS/2 mouse driver, the last piece before a graphical interface.
-3. Graphics mode and windows.
-4. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. A PS/2 mouse driver, the last piece before a graphical interface.
+2. Graphics mode and windows.
+3. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick).

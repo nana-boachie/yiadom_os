@@ -37,6 +37,9 @@ const MAKE_DIR: u32 = 20;
 const REMOVE: u32 = 21;
 const RENAME: u32 = 22;
 const COLOR: u32 = 23;
+const DATE: u32 = 24;
+const CHANGE_DIR: u32 = 25;
+const CURRENT_DIR: u32 = 26;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -456,6 +459,37 @@ pub fn print_args(out: &mut Output, args: &Args, first: usize) {
         }
         out.str(args.get(i));
     }
+}
+
+/// The date and time from the real-time clock (UTC in QEMU).
+#[repr(C)]
+#[derive(Default)]
+pub struct Date {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub weekday: u32, // 0 = Sunday
+}
+
+pub fn date() -> Date {
+    let mut now = Date::default();
+    syscall(DATE, &mut now as *mut Date as u32, 0, 0);
+    now
+}
+
+/// Changes this program's folder (the shell's stays where it is).
+pub fn change_dir(path: &str) -> Result<(), Error> {
+    result(with_path(path, |p| syscall(CHANGE_DIR, p, 0, 0)).unwrap_or(-6)).map(|_| ())
+}
+
+/// This program's folder, as an absolute path.
+pub fn current_dir(space: &mut [u8; 256]) -> &str {
+    let n = syscall(CURRENT_DIR, space.as_mut_ptr() as u32, space.len() as u32, 0);
+    let n = (n.max(0) as usize).min(space.len() - 1);
+    unsafe { core::str::from_utf8_unchecked(&space[..n]) }
 }
 
 /// Parses an optionally negative decimal number.
