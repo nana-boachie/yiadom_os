@@ -1,4 +1,5 @@
 #include "idt.h"
+#include "desktop.h"
 #include "console.h"
 #include "gdt.h"
 #include "kprintf.h"
@@ -77,6 +78,7 @@ void panic(const char *message)
 {
     panic_header();
     kprintf(" %s \n System halted.\n", message);
+    desktop_panic();
     for (;;)
         __asm__ volatile("cli; hlt");
 }
@@ -99,6 +101,7 @@ static __attribute__((noreturn)) void exception_panic(struct interrupt_frame *f)
     kprintf(" esi=%08x edi=%08x ebp=%08x esp=%08x \n", f->esi, f->edi, f->ebp,
             f->esp + 20); /* esp before the CPU and stub pushed the frame */
     kprintf(" System halted.\n");
+    desktop_panic();
     for (;;)
         __asm__ volatile("cli; hlt");
 }

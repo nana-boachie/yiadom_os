@@ -16,7 +16,8 @@ int mouse_init(void); /* 1 if a mouse answered */
 int mouse_present(void);
 void mouse_get(struct mouse_state *state);
 /* The area the pointer moves in: 640 x 400 by default, the text screen's
-   80 x 25 cells of 8 x 16 pixels. A graphics mode will set its own. */
+   80 x 25 cells of 8 x 16 pixels. The desktop sets its own; the pointer
+   goes to the middle. */
 void mouse_set_bounds(uint32_t width, uint32_t height);
 /* Called on every packet, e.g. to wake whoever waits for input; it
    returns 1 if it woke a task (so the scheduler can switch to it). */

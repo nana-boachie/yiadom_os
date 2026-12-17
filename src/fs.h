@@ -16,6 +16,7 @@ struct fs_node {
     char *data;               /* files: contents (not NUL-terminated) */
     uint32_t size, capacity;
     uint16_t opens;           /* open handles in programs: can't be removed */
+    uint16_t keeps;           /* shells with it as their folder */
 };
 
 enum fs_result {
@@ -40,7 +41,7 @@ int fs_write(struct fs_node *file, const char *data, uint32_t length, int append
 int fs_write_at(struct fs_node *file, uint32_t at, const char *data, uint32_t length);
 uint32_t fs_read_at(const struct fs_node *file, uint32_t at, char *out, uint32_t length);
 /* A folder that must never be removed: the shell's current folder. */
-void fs_keep(const struct fs_node *dir);
+void fs_keep(struct fs_node *old_dir, struct fs_node *new_dir);
 void fs_path(const struct fs_node *node, char *out, size_t size);
 /* Saving to disk: the whole tree as one block, and back. fs_serialize
    allocates *data (free it with kfree) and reports the change count it

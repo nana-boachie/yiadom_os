@@ -54,7 +54,10 @@ struct interrupt_frame *process_fault(struct interrupt_frame *frame, const char 
 
 /* Ctrl+C: ends the foreground program and the programs it started.
    Returns 1 if there was one. */
-int process_interrupt(void);
+struct terminal;
+int process_interrupt(struct terminal *t);
+/* A terminal is closing: ends and forgets every program started in it. */
+void process_terminal_closed(struct terminal *t);
 
 /* The one-line description of a program built into the kernel, or 0. */
 const char *process_program_help(const char *name);

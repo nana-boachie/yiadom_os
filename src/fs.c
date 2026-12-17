@@ -186,17 +186,31 @@ static int create_unlocked(struct fs_node *cwd, const char *path, int is_dir, st
     return FS_OK;
 }
 
-static const struct fs_node *kept;
-
-void fs_keep(const struct fs_node *dir)
+/* Each shell keeps its current folder: it and its ancestors stay. */
+void fs_keep(struct fs_node *old_dir, struct fs_node *new_dir)
 {
-    kept = dir;
+    uint32_t flags = irq_save();
+    if (old_dir)
+        --old_dir->keeps;
+    if (new_dir)
+        ++new_dir->keeps;
+    irq_restore(flags);
+}
+
+static int has_kept(const struct fs_node *node)
+{
+    if (node->keeps)
+        return 1;
+    for (const struct fs_node *c = node->children; c; c = c->next)
+        if (has_kept(c))
+            return 1;
+    return 0;
 }
 
 /* The current folders and their ancestors must not disappear. */
 static int in_use(const struct fs_node *node, const struct fs_node *cwd)
 {
-    return node == &root || (cwd && is_ancestor(node, cwd)) || (kept && is_ancestor(node, kept));
+    return node == &root || (cwd && is_ancestor(node, cwd)) || has_kept(node);
 }
 
 static int has_open(const struct fs_node *node)

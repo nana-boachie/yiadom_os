@@ -32,7 +32,9 @@ This builds `build/yiadom.elf` and `build/yiadom.iso` (a bootable CD image,
 about 700 KiB, made by `grub-mkrescue` in WSL) and boots the CD in QEMU. GRUB
 shows a menu for 3 seconds:
 
-- **Yiadom OS**: the normal boot.
+- **Yiadom OS**: the normal boot, into the desktop.
+- **Yiadom OS (text mode: no desktop)**: the 80 x 25 text screen with one
+  shell, as before the desktop. GRUB passes `text` on the command line.
 - **Yiadom OS (fresh start: ignore saved files)**: boots with empty files and
   doesn't read or change the disk, so your saved files are still there next
   time. GRUB passes `fresh` on the kernel's command line.
@@ -53,8 +55,31 @@ optimisation and keeps symbols, which is easier to step through in a debugger.
 
 ## What it does now
 
-Booting prints a checklist, then opens a shell. Row 0 is a status bar showing the
-clock, uptime, task count and free memory.
+Booting prints a checklist, then switches to a 1024 x 768 desktop of tiling
+terminals, each running its own shell. A status bar along the top shows the
+clock, uptime, task count, free memory and a button per terminal.
+
+- **Desktop**: terminals tile themselves: the first fills the left half and
+  the rest stack on the right. Keys (Alt is the desktop's key):
+
+  | Keys | Does |
+  | --- | --- |
+  | Alt+Enter | Open a terminal (up to 8) |
+  | Alt+Q, or `exit` | Close the focused terminal and stop everything started in it |
+  | Alt+Tab, Alt+arrows, Alt+1..8, a click | Move the focus |
+  | Alt+M | Make the focused terminal the main (left) one |
+  | Alt+F | Show the focused terminal full screen, and back |
+
+  Each terminal has its own shell, folder, history, variables, jobs and
+  Ctrl+C. Programs print to the terminal they were started in, even when it
+  isn't focused. Alt+Tab may switch Windows apps instead unless QEMU has the
+  keyboard (click into its window). With no graphics card that QEMU's
+  `-vga std` provides, or with the text-mode menu entry, the OS stays on the
+  80 x 25 text screen.
+- **Graphics**: the Bochs/QEMU display adapter in 32-bit colour. The font is
+  copied out of the VGA card's memory at boot (the one the BIOS loaded for
+  text mode), so the kernel carries no font. Only the cells that changed are
+  redrawn, and scrolling moves pixels instead of redrawing text.
 
 - **CPU setup**: its own GDT and IDT. Every CPU exception stops the system
   with a panic screen naming the exception, the task, the registers and, for
@@ -276,7 +301,8 @@ and a 32 KiB stack ending at `0xC0000000`.
 | `pic.c`, `timer.c`, `keyboard.c`, `mouse.c` | Interrupt controller and drivers |
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
-| `console.c`, `serial.c`, `kprintf.c` | Text output |
+| `console.c`, `serial.c`, `kprintf.c` | Terminals (cells, cursor, keys, jobs per terminal), text output |
+| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop, status bar and pointer |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
 | `fs.c` | Filesystem tree, saving and loading it as one block |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
@@ -388,10 +414,14 @@ filesystem saved to disk, the real-time clock, an interactive shell, vi,
 Rust programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
-date and folder calls for programs, and a PS/2 mouse.
+date and folder calls for programs, a PS/2 mouse, and a tiling desktop of
+terminals in graphics mode.
 
 Next:
 
-1. Graphics mode and windows.
+1. Window calls for programs, so Rust programs can draw in a tile of their
+   own (a paint program, a clock).
 2. Boot on real hardware from a USB stick (the same GRUB image, written to
-   the stick).
+   the stick). Real graphics cards have no Bochs adapter, so the desktop
+   would need GRUB to set the screen mode and a font of its own; until then
+   real hardware gets text mode.

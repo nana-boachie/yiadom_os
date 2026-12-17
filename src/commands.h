@@ -17,7 +17,9 @@ extern const struct command shell_commands[];
 extern const unsigned shell_command_count;
 
 /* Shared shell state, owned by shell.c. */
-extern struct fs_node *shell_cwd;
+/* The shell's current folder, in the caller's terminal. */
+struct fs_node **shell_cwd_slot(void);
+#define shell_cwd (*shell_cwd_slot())
 unsigned shell_history_size(void);
 const char *shell_history_get(unsigned index); /* 0 = oldest kept */
 unsigned shell_history_first_number(void);

@@ -2,6 +2,7 @@
 #include "calc.h"
 #include "console.h"
 #include "cpu.h"
+#include "desktop.h"
 #include "fs.h"
 #include "heap.h"
 #include "io.h"
@@ -100,7 +101,7 @@ static void write_bytes(const char *data, uint32_t length)
 
 static void status_task(void)
 {
-    char uptime[16], text[81];
+    char uptime[16], text[MAX_COLUMNS + 1];
     struct rtc_time now;
     for (;;) {
         rtc_read(&now);
@@ -198,6 +199,9 @@ static void cmd_help(int argc, char **argv)
             "Keys: Up/Down history, Left/Right/Home/End edit, Tab completes, Ctrl+L clears.\n"
             "Programs run in their own protected memory; Ctrl+C stops one,\n"
             "'name &' runs one in the background (see jobs, fg, kill %%1).\n");
+    if (desktop_active())
+        kprintf("Desktop: Alt+Enter new terminal, Alt+Q or exit closes one, Alt+Tab/arrows/1-8\n"
+                "or a click moves between them, Alt+M makes one the main, Alt+F full screen.\n");
 }
 
 static void cmd_clear(int argc, char **argv)
@@ -225,7 +229,8 @@ static void cmd_cd(int argc, char **argv)
     else if (!node->is_dir)
         fail("cd", path, fs_error(FS_NOT_DIR));
     else
-        fs_keep(shell_cwd = node);
+        fs_keep(shell_cwd, node);
+        shell_cwd = node;
 }
 
 static void cmd_pwd(int argc, char **argv)
@@ -419,35 +424,47 @@ static void cmd_mouse(int argc, char **argv)
         kprintf("No PS/2 mouse found.\n");
         return;
     }
-    static char canvas[24][80];
-    memset(canvas, ' ', sizeof canvas);
+    unsigned columns, rows;
+    console_size(&columns, &rows);
+    --rows; /* the last row explains the keys */
+    char *canvas = kmalloc(columns * rows);
+    if (!canvas)
+        return;
+    memset(canvas, ' ', columns * rows);
     console_clear();
-    unsigned old_row = 1, old_column = 0;
+    unsigned old_row = 0, old_column = 0;
+    int shown = 0;
     for (;;) {
         struct mouse_state m;
         mouse_get(&m);
-        unsigned column = (unsigned)m.x / 8, row = (unsigned)m.y / 16;
-        if (row < 1)
-            row = 1; /* row 0 is the status bar */
-        if (m.buttons & MOUSE_LEFT)
-            canvas[row - 1][column] = '#';
-        if (m.buttons & MOUSE_RIGHT)
-            canvas[row - 1][column] = ' ';
-        char cell[2] = {canvas[old_row - 1][old_column], 0};
-        console_put(old_row, old_column, cell, 0x0E);
-        cell[0] = canvas[row - 1][column];
-        console_put(row, column, cell, 0x70);
-        old_row = row;
-        old_column = column;
-        char info[80];
+        unsigned row, column;
+        int inside = console_cell_at(m.x, m.y, &row, &column) && row < rows;
+        if (inside && (m.buttons & MOUSE_LEFT))
+            canvas[row * columns + column] = '#';
+        if (inside && (m.buttons & MOUSE_RIGHT))
+            canvas[row * columns + column] = ' ';
+        char cell[2] = {0, 0};
+        if (shown) {
+            cell[0] = canvas[old_row * columns + old_column];
+            console_put(old_row, old_column, cell, 0x0E);
+        }
+        if (inside) {
+            cell[0] = canvas[row * columns + column];
+            console_put(row, column, cell, 0x70);
+            old_row = row;
+            old_column = column;
+        }
+        shown = inside;
+        char info[MAX_COLUMNS + 1];
         ksnprintf(info, sizeof info, " Mouse  x %3d  y %3d  %s %s %s  | left paints, right erases, a key quits ",
                   m.x, m.y, m.buttons & MOUSE_LEFT ? "L" : "-", m.buttons & MOUSE_MIDDLE ? "M" : "-",
                   m.buttons & MOUSE_RIGHT ? "R" : "-");
-        console_put(24, 0, info, 0x1F);
-        console_place_cursor(24, 79);
-        if (keyboard_getkey_or(mouse_moved) >= 0)
+        console_put(rows, 0, info, 0x1F);
+        console_place_cursor(rows, columns - 1);
+        if (keyboard_getkey_or(mouse_moved) >= 0 || console_closing())
             break;
     }
+    kfree(canvas);
     console_clear();
 }
 
@@ -495,9 +512,11 @@ static void cmd_crash(int argc, char **argv)
         kprintf("Reading address 0...\n");
         (void)*null_pointer;
     } else {
-        volatile uint32_t zero = 0;
+        /* In C, 1 / 0 is undefined, so the compiler may turn it into a
+           comparison; the div instruction itself is what traps. */
+        uint32_t zero = 0, result;
         kprintf("Dividing by zero...\n");
-        volatile uint32_t result = 1 / zero;
+        __asm__ volatile("xor %%edx, %%edx; divl %1" : "=a"(result) : "r"(zero), "0"(1u) : "edx");
         (void)result;
     }
 }

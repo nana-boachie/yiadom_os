@@ -72,6 +72,7 @@ struct process {
     uint32_t pid;               /* the task id */
     uint32_t parent;            /* pid of the program that started it; 0 = shell */
     uint32_t group;             /* the shell command line it belongs to */
+    struct terminal *term;      /* the terminal it was started in */
     struct pipe *in, *pipe_out;  /* | or < input, | output; 0 = the terminal */
     struct task_wait wait;
     uint8_t job;                /* shell job number, 0 if it is not a job */
@@ -88,10 +89,8 @@ struct process {
 };
 
 static struct process processes[MAX_PROCESSES];
-static uint32_t foreground;   /* the group that gets the keyboard, 0 = the shell */
-static uint32_t interrupted;  /* the last group stopped with Ctrl+C */
+/* Each terminal has its own foreground group and jobs (struct terminal). */
 static uint32_t last_group;
-static struct task *shell_task;
 
 static int user_range(uint32_t address, uint32_t length)
 {
@@ -217,7 +216,7 @@ static struct process *parent_of(const struct process *p)
 
 static int in_foreground(const struct process *p)
 {
-    return foreground && p->group == foreground;
+    return p->term && p->term->foreground && p->group == p->term->foreground;
 }
 
 static void release(struct process *p)
@@ -237,7 +236,8 @@ static uint8_t new_job_number(void)
     for (uint8_t n = 1;; ++n) {
         int used = 0;
         for (int i = 0; i < MAX_PROCESSES; ++i)
-            used |= processes[i].task && processes[i].job == n;
+            used |= processes[i].task && processes[i].term == console_terminal() &&
+                    processes[i].job == n;
         if (!used)
             return n;
     }
@@ -277,6 +277,7 @@ static struct process *start(const char *cwd, struct fs_node *file, int argc, ch
     release(p);
     p->task = t;
     p->pid = t->id;
+    p->term = console_terminal();
     p->parent = parent;
     strlcopy(p->name, file->name, sizeof p->name);
     strlcopy(p->cwd, cwd, sizeof p->cwd);
@@ -420,8 +421,6 @@ static int kill_group(uint32_t g, int code)
     return any;
 }
 
-static uint32_t capture_from = 0xFFFFFFFF;
-
 uint32_t process_group_new(void)
 {
     return ++last_group;
@@ -434,15 +433,16 @@ uint32_t process_next_group(void)
 
 uint32_t process_capture_from(uint32_t group)
 {
-    uint32_t old = capture_from;
-    capture_from = group;
+    struct terminal *t = console_terminal();
+    uint32_t old = t->capture_from;
+    t->capture_from = group;
     return old;
 }
 
 int process_add(uint32_t g, struct fs_node *cwd, int argc, char **argv, struct pipe *in,
                 struct pipe *out, const char *redirect, int append)
 {
-    shell_task = task_current();
+    console_terminal()->shell_task = task_current();
     struct fs_node *file = process_find(cwd, argv[0]);
     if (!file || file->is_dir)
         return PROCESS_NOT_FOUND;
@@ -454,7 +454,7 @@ int process_add(uint32_t g, struct fs_node *cwd, int argc, char **argv, struct p
     fs_path(cwd, where, sizeof where);
 
     int error;
-    struct process *p = start(where, file, argc, argv, 0, shell_task, &error);
+    struct process *p = start(where, file, argc, argv, 0, task_current(), &error);
     if (!p)
         return error;
     strlcopy(p->redirect, output, sizeof p->redirect);
@@ -481,7 +481,7 @@ int process_group_start(uint32_t g, int background)
     uint32_t flags = irq_save();
     uint8_t number = background ? new_job_number() : 0;
     if (!background)
-        foreground = g;
+        console_terminal()->foreground = g;
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         struct process *p = &processes[i];
         if (member(p, g)) {
@@ -506,8 +506,9 @@ int process_group_start(uint32_t g, int background)
 /* Gives group g the keyboard and waits for it; returns the last exit code. */
 int process_group_wait(uint32_t g)
 {
+    struct terminal *t = console_terminal();
     uint32_t flags = irq_save();
-    foreground = g;
+    t->foreground = g;
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         struct process *p = &processes[i];
         if (member(p, g)) {
@@ -519,7 +520,7 @@ int process_group_wait(uint32_t g)
     }
     while (group_running(g))
         task_block();
-    foreground = 0;
+    t->foreground = 0;
     irq_restore(flags);
     struct process *last = group_last(g);
     int code = last ? last->wait.code : 0;
@@ -529,16 +530,30 @@ int process_group_wait(uint32_t g)
 
 int process_group_interrupted(uint32_t g)
 {
-    return interrupted == g;
+    return console_terminal()->interrupted == g;
 }
 
-int process_interrupt(void)
+int process_interrupt(struct terminal *t)
 {
-    if (!foreground || !kill_group(foreground, 130))
+    if (!t || !t->foreground || !kill_group(t->foreground, 130))
         return 0;
-    interrupted = foreground;
-    kprintf("^C\n");
+    t->interrupted = t->foreground;
+    console_write_to(t, "^C\n");
     return 1;
+}
+
+void process_terminal_closed(struct terminal *t)
+{
+    uint32_t flags = irq_save();
+    for (int i = 0; i < MAX_PROCESSES; ++i) {
+        struct process *p = &processes[i];
+        if (p->task && p->term == t) {
+            if (!p->wait.done)
+                task_finish(p->task, -9);
+            release(p);
+        }
+    }
+    irq_restore(flags);
 }
 
 /* The group of job `number`, or of the newest job for 0. */
@@ -547,7 +562,8 @@ static uint32_t job_group(uint32_t number)
     struct process *found = 0;
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         struct process *p = &processes[i];
-        if (p->task && p->job && (number ? p->job == number : !found || p->job > found->job))
+        if (p->task && p->job && p->term == console_terminal() &&
+            (number ? p->job == number : !found || p->job > found->job))
             found = p;
     }
     return found ? found->group : 0;
@@ -565,7 +581,8 @@ int process_has_news(void)
 {
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         struct process *p = &processes[i];
-        if (p->task && ((p->job && !group_running(p->group)) || (p->parent && !parent_of(p)) ||
+        if (p->task && p->term == console_terminal() &&
+            ((p->job && !group_running(p->group)) || (p->parent && !parent_of(p)) ||
                         (running(p) && p->wants_input && !p->input_announced)))
             return 1;
     }
@@ -590,13 +607,13 @@ void process_report(void)
     /* Programs whose parent ended become jobs of their own. */
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         struct process *p = &processes[i];
-        if (!p->task || !p->parent || parent_of(p))
+        if (!p->task || !p->parent || parent_of(p) || p->term != console_terminal())
             continue;
         uint32_t flags = irq_save();
         p->parent = 0;
         int alive = !p->wait.done;
         if (alive) {
-            p->task->waiter = shell_task;
+            p->task->waiter = p->term->shell_task;
             p->group = process_group_new();
         }
         irq_restore(flags);
@@ -609,7 +626,9 @@ void process_report(void)
     }
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         struct process *p = &processes[i];
-        if (p->task && p->job && !group_running(p->group)) {
+        if (!p->task || p->term != console_terminal())
+            continue;
+        if (p->job && !group_running(p->group)) {
             kprintf("[%u] %s  ", p->job, ending(group_last(p->group)->wait.code));
             print_group(p->group);
             kprintf("\n");
@@ -628,8 +647,8 @@ void process_list_jobs(void)
     for (int i = 0; i < MAX_PROCESSES; ++i) {
         const struct process *p = &processes[i];
         uint32_t g = p->group;
-        if (!p->task || !p->job || p != group_last(g))
-            continue; /* one line per job */
+        if (!p->task || !p->job || p != group_last(g) || p->term != console_terminal())
+            continue; /* one line per job of this terminal */
         any = 1;
         const char *state = group_running(g) ? "Running" : ending(p->wait.code);
         for (int j = 0; j < MAX_PROCESSES; ++j)
@@ -692,8 +711,8 @@ static void wait_for_terminal(struct process *me)
 {
     while (!in_foreground(me)) {
         me->wants_input = 1;
-        if (shell_task)
-            task_unblock(shell_task);
+        if (me->term->shell_task)
+            task_unblock(me->term->shell_task);
         task_block();
     }
     me->wants_input = 0;
@@ -914,7 +933,7 @@ static int write_output(struct process *me, const char *data, uint32_t length)
     if (me->pipe_out)
         return pipe_write(me->pipe_out, data, length) >= 0;
     struct process *owner = output_owner(me);
-    int captured = !owner && in_foreground(me) && me->group >= capture_from;
+    int captured = !owner && in_foreground(me) && me->group >= me->term->capture_from;
     for (uint32_t i = 0; i < length; ++i) {
         if (owner)
             collect(owner, data[i]);
@@ -1187,7 +1206,7 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         break;
     }
     case SYS_COLOR: /* only when writing to the screen */
-        if (!me->pipe_out && !output_owner(me) && !(console_capturing() && me->group >= capture_from))
+        if (!me->pipe_out && !output_owner(me) && !(console_capturing() && me->group >= me->term->capture_from))
             console_set_color((uint8_t)a);
         result = 0;
         break;

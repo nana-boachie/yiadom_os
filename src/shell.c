@@ -8,19 +8,55 @@
 #include "kstring.h"
 #include "pipe.h"
 #include "process.h"
+#include "desktop.h"
 #include "serial.h"
 
 enum {
     LINE_MAX = 128, ARG_MAX = 16, HISTORY = 16, MAX_MATCHES = 64,
-    PROMPT_COLOR = 0x0A, PATH_COLOR = 0x0B, SCREEN_WIDTH = 80,
+    PROMPT_COLOR = 0x0A, PATH_COLOR = 0x0B,
+    MAX_VARS = 16, VAR_NAME = 16, VAR_VALUE = 64,
 };
 
-struct fs_node *shell_cwd;
+/* Each terminal runs its own shell, so the shell's state lives in its
+   terminal; the names below read like plain variables. */
+struct shell_state {
+    struct fs_node *cwd;
+    char history[HISTORY][LINE_MAX];
+    unsigned history_total;          /* commands ever entered */
+    struct { char name[VAR_NAME]; char value[VAR_VALUE]; } vars[MAX_VARS];
+    int builtin_status, last_status; /* $? */
+    int script_argc, script_depth, script_exit;
+    char **script_argv;              /* $0..$9 inside a script */
+};
+
+static struct shell_state *state(void)
+{
+    return console_terminal()->shell;
+}
+
+#define history (state()->history)
+#define history_total (state()->history_total)
+#define vars (state()->vars)
+#define builtin_status (state()->builtin_status)
+#define last_status (state()->last_status)
+#define script_argc (state()->script_argc)
+#define script_argv (state()->script_argv)
+#define script_depth (state()->script_depth)
+#define script_exit (state()->script_exit)
+
+struct fs_node **shell_cwd_slot(void)
+{
+    return &state()->cwd;
+}
+
+static unsigned screen_width(void)
+{
+    unsigned columns, rows;
+    console_size(&columns, &rows);
+    return columns;
+}
 
 /* ---- history ---------------------------------------------------------- */
-
-static char history[HISTORY][LINE_MAX];
-static unsigned history_total; /* commands ever entered */
 
 unsigned shell_history_size(void)
 {
@@ -75,11 +111,11 @@ struct editor {
 
 static void redraw(struct editor *e, unsigned old_length)
 {
-    char text[SCREEN_WIDTH + 1];
+    char text[MAX_COLUMNS + 1];
     unsigned n = 0;
-    for (unsigned i = 0; i < e->length && n < SCREEN_WIDTH; ++i)
+    for (unsigned i = 0; i < e->length && n < screen_width(); ++i)
         text[n++] = e->line[i];
-    for (unsigned i = e->length; i < old_length && n < SCREEN_WIDTH; ++i)
+    for (unsigned i = e->length; i < old_length && n < screen_width(); ++i)
         text[n++] = ' ';
     text[n] = 0;
     console_draw(e->base, text, e->base + e->cursor);
@@ -119,7 +155,7 @@ static void reprint(struct editor *e)
 {
     print_prompt();
     e->base = console_column();
-    e->max = SCREEN_WIDTH - 1 - e->base;
+    e->max = screen_width() - 1 - e->base;
     if (e->max > LINE_MAX - 1)
         e->max = LINE_MAX - 1;
     if (e->length > e->max)
@@ -225,6 +261,11 @@ static void complete(struct editor *e)
     reprint(e);
 }
 
+static int news_or_closing(void)
+{
+    return process_has_news() || console_closing();
+}
+
 static void read_line(char *line)
 {
     struct editor e;
@@ -239,7 +280,9 @@ static void read_line(char *line)
     draft[0] = 0;
 
     for (;;) {
-        int key = keyboard_getkey_or(process_has_news);
+        int key = keyboard_getkey_or(news_or_closing);
+        if (console_closing())
+            return;
         if (key < 0) {
             /* A background program ended or wants the keyboard. Unless
                something already printed below the prompt, finish its line. */
@@ -534,7 +577,6 @@ static void drain(struct pipe *pipe, struct capture *cap)
 }
 
 /* What the last built-in reported (sh and exit set it). */
-static int builtin_status;
 
 /* Runs a parsed line; returns its status: the last program's exit code,
    or the built-in's. */
@@ -664,12 +706,7 @@ static int run_parsed(struct parsed *p, const struct fs_node *input)
 
 /* ---- variables --------------------------------------------------------- */
 
-enum { MAX_VARS = 16, VAR_NAME = 16, VAR_VALUE = 64, EXPANDED_MAX = 256 };
-
-static struct { char name[VAR_NAME]; char value[VAR_VALUE]; } vars[MAX_VARS];
-static int last_status;      /* $? */
-static int script_argc;      /* $0..$9 inside a script */
-static char **script_argv;
+enum { EXPANDED_MAX = 256 };
 
 static int name_char(char c, int first)
 {
@@ -826,13 +863,15 @@ static int run_line(const char *raw)
 /* ---- scripts ----------------------------------------------------------- */
 
 enum { MAX_DEPTH = 4 };
-static int script_depth;
-static int script_exit; /* exit was run: leave the script */
 
 void shell_cmd_exit(int argc, char **argv)
 {
     if (!script_depth) {
-        kprintf("exit: only works in a script (shutdown powers off)\n");
+        if (desktop_active()) {
+            console_terminal()->closing = 1; /* closes this terminal */
+            return;
+        }
+        kprintf("exit: only works in a script or a desktop terminal (shutdown powers off)\n");
         builtin_status = 1;
         return;
     }
@@ -916,26 +955,37 @@ void shell_cmd_sh(int argc, char **argv)
     builtin_status = status;
 }
 
-void shell_run(void)
+void shell_run(int first)
 {
-    shell_cwd = fs_lookup(0, "/home");
-    if (!shell_cwd)
-        shell_cwd = fs_root();
-    fs_keep(shell_cwd);
-    commands_start_background();
-    commands_print_banner();
+    struct terminal *term = console_terminal();
+    struct shell_state *s = kzalloc(sizeof *s);
+    if (!s) {
+        kprintf("shell: out of memory\n");
+        return;
+    }
+    term->shell = s;
+    term->shell_task = task_current();
+    s->cwd = fs_lookup(0, "/home");
+    if (!s->cwd)
+        s->cwd = fs_root();
+    fs_keep(0, s->cwd);
+    if (first)
+        commands_print_banner();
     if (fs_lookup(0, "/etc/startup")) {
         char *startup[] = {"sh", "/etc/startup"};
         shell_cmd_sh(2, startup);
     }
 
     char line[LINE_MAX];
-    for (;;) {
+    while (!term->closing) {
         process_report();
         read_line(line);
-        if (line[0]) {
+        if (line[0] && !term->closing) {
             history_add(line);
             last_status = run_line(line);
         }
     }
+    fs_keep(s->cwd, 0);
+    term->shell = 0;
+    kfree(s);
 }

@@ -69,6 +69,7 @@ static struct task *new_task(const char *name, uint32_t eip, uint32_t cs, uint32
     t->state = cs == GDT_USER_CODE ? TASK_BLOCKED : TASK_READY;
     strlcopy(t->name, name, sizeof t->name);
 
+    t->term = current->term; /* a new task prints where its creator does */
     uint32_t flags = irq_save();
     t->id = next_id++;
     t->next = current->next;
@@ -104,7 +105,8 @@ void task_finish(struct task *t, int code)
         if (t->wait) {
             t->wait->code = code;
             t->wait->done = 1;
-            task_unblock(t->waiter);
+            if (t->waiter) /* a task can be watched without anyone waiting on it */
+                task_unblock(t->waiter);
         }
     }
     irq_restore(flags);

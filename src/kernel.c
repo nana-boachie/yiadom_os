@@ -8,6 +8,8 @@
 #include "kstring.h"
 #include "multiboot.h"
 #include "mouse.h"
+#include "desktop.h"
+#include "commands.h"
 #include "paging.h"
 #include "pic.h"
 #include "pmm.h"
@@ -119,6 +121,11 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
 
     if (loader[0])
         kprintf("  Booted by %s.\n", loader);
+    commands_start_background();
+    if (!boot_option(options, "text") && desktop_start())
+        desktop_run(); /* the boot task draws the desktop from now on */
     kprintf("\n");
-    shell_run();
+    shell_run(1);
+    for (;;)
+        __asm__ volatile ("hlt");
 }

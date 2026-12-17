@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 struct interrupt_frame;
+struct terminal;
 
 /* Filled in when a task ends, for whoever started it. */
 struct task_wait {
@@ -25,6 +26,7 @@ struct task {
     uint32_t brk;             /* end of a program's heap */
     struct task *waiter;      /* woken when this task ends */
     struct task_wait *wait;
+    struct terminal *term;    /* where it prints and reads keys; 0 = the focused one */
     struct task *next;   /* circular list of all tasks */
 };
 

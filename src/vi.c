@@ -7,7 +7,6 @@
 #include "kstring.h"
 
 enum {
-    TEXT_TOP = 1, TEXT_ROWS = 23, STATUS_ROW = 24, COLS = 80,
     UNDO_DEPTH = 32, INPUT_MAX = 64, TAB_WIDTH = 4, ESC = 27,
     TEXT_COLOR = 0x07, TILDE_COLOR = 0x09, NUMBER_COLOR = 0x06,
     STATUS_COLOR = 0x07, MODE_COLOR = 0x0E, ERROR_COLOR = 0x4F,
@@ -29,11 +28,12 @@ static struct editor {
     struct line *lines;
     uint32_t count, capacity;
     uint32_t row, col, want_col, top, left;
+    uint32_t cols, text_rows;  /* the terminal's size; the status line is below */
     enum mode mode;
     int dirty, numbers, quit;
     struct fs_node *cwd;
     char path[FS_PATH_MAX];
-    char message[COLS + 1];
+    char message[MAX_COLUMNS + 1];
     int message_is_error;
     char input[INPUT_MAX];  /* text after : or / */
     uint32_t input_length;
@@ -573,7 +573,7 @@ static int save(const char *path)
         result = data ? fs_write(file, data, length, 0) : FS_NO_MEMORY;
     }
     kfree(data);
-    char text[COLS + 1];
+    char text[MAX_COLUMNS + 1];
     if (result != FS_OK) {
         ksnprintf(text, sizeof text, "\"%s\": %s", path, fs_error(result));
         complain(text);
@@ -627,7 +627,7 @@ static void search(int forward)
             row = row > 0 ? row - 1 : E.count - 1;
         }
     }
-    char text[COLS + 1];
+    char text[MAX_COLUMNS + 1];
     ksnprintf(text, sizeof text, "Pattern not found: %s", E.search);
     complain(text);
 }
@@ -678,7 +678,7 @@ static void run_command(char *cmd)
         else
             complain("Unknown option (try :set nu or :set nonu)");
     } else {
-        char text[COLS + 1];
+        char text[MAX_COLUMNS + 1];
         ksnprintf(text, sizeof text, "Not an editor command: %s", cmd);
         complain(text);
     }
@@ -801,11 +801,11 @@ static void normal_key(int key)
         E.col = E.want_col;
         break;
     case KEY_PAGE_DOWN: case 6: /* Ctrl+F */
-        E.row = E.row + TEXT_ROWS * n < E.count ? E.row + TEXT_ROWS * n : E.count - 1;
+        E.row = E.row + E.text_rows * n < E.count ? E.row + E.text_rows * n : E.count - 1;
         E.top = E.row;
         break;
     case KEY_PAGE_UP: case 2: /* Ctrl+B */
-        E.row = E.row > TEXT_ROWS * n ? E.row - TEXT_ROWS * n : 0;
+        E.row = E.row > E.text_rows * n ? E.row - E.text_rows * n : 0;
         break;
     case '0': case KEY_HOME: E.col = 0; break;
     case '^': E.col = first_nonblank(E.row); break;
@@ -840,7 +840,7 @@ static void normal_key(int key)
         E.input_length = 0;
         return;
     case 7: { /* Ctrl+G: file info */
-        char text[COLS + 1];
+        char text[MAX_COLUMNS + 1];
         ksnprintf(text, sizeof text, "\"%s\"%s %u lines", E.path[0] ? E.path : "[No Name]",
                   E.dirty ? " [Modified]" : "", E.count);
         say(text);
@@ -858,29 +858,38 @@ static void normal_key(int key)
 
 /* ---- screen ----------------------------------------------------------- */
 
+static void measure(void)
+{
+    unsigned columns, rows;
+    console_size(&columns, &rows);
+    E.cols = columns;
+    E.text_rows = rows - 1;
+}
+
 static void draw(void)
 {
+    measure(); /* the terminal may have been resized */
     clamp();
     uint32_t gutter = E.numbers ? 5 : 0;
-    uint32_t width = COLS - gutter;
+    uint32_t width = E.cols - gutter;
 
     if (E.row < E.top)
         E.top = E.row;
-    if (E.row >= E.top + TEXT_ROWS)
-        E.top = E.row - TEXT_ROWS + 1;
+    if (E.row >= E.top + E.text_rows)
+        E.top = E.row - E.text_rows + 1;
     if (E.col < E.left)
         E.left = E.col;
     if (E.col >= E.left + width)
         E.left = E.col - width + 1;
 
-    char text[COLS + 1];
-    for (uint32_t r = 0; r < TEXT_ROWS; ++r) {
+    char text[MAX_COLUMNS + 1];
+    for (uint32_t r = 0; r < E.text_rows; ++r) {
         uint32_t index = E.top + r;
         uint32_t at = 0;
         if (index < E.count) {
             if (gutter) {
                 ksnprintf(text, sizeof text, "%4u ", index + 1);
-                console_put(TEXT_TOP + r, 0, text, NUMBER_COLOR);
+                console_put(r, 0, text, NUMBER_COLOR);
             }
             struct line *l = &E.lines[index];
             for (uint32_t c = E.left; c < l->length && at < width; ++c) {
@@ -890,13 +899,13 @@ static void draw(void)
             while (at < width)
                 text[at++] = ' ';
             text[at] = 0;
-            console_put(TEXT_TOP + r, gutter, text, TEXT_COLOR);
+            console_put(r, gutter, text, TEXT_COLOR);
         } else {
             text[at++] = '~';
-            while (at < COLS)
+            while (at < E.cols)
                 text[at++] = ' ';
             text[at] = 0;
-            console_put(TEXT_TOP + r, 0, text, TILDE_COLOR);
+            console_put(r, 0, text, TILDE_COLOR);
         }
     }
 
@@ -904,43 +913,58 @@ static void draw(void)
     if (E.mode == COMMAND || E.mode == SEARCH) {
         uint32_t at = 0;
         text[at++] = E.mode == COMMAND ? ':' : '/';
-        for (uint32_t i = 0; i < E.input_length && at < COLS; ++i)
+        for (uint32_t i = 0; i < E.input_length && at < E.cols; ++i)
             text[at++] = E.input[i];
-        while (at < COLS)
+        while (at < E.cols)
             text[at++] = ' ';
         text[at] = 0;
-        console_put(STATUS_ROW, 0, text, STATUS_COLOR);
-        console_place_cursor(STATUS_ROW, 1 + E.input_length);
+        console_put(E.text_rows, 0, text, STATUS_COLOR);
+        console_place_cursor(E.text_rows, 1 + E.input_length);
         return;
     }
 
     char right[40];
     ksnprintf(right, sizeof right, "%s%s  %u,%u", E.path[0] ? "" : "[No Name]",
               E.dirty ? " [+]" : "", E.row + 1, E.col + 1);
-    char name[COLS + 1];
+    char name[MAX_COLUMNS + 1];
     strlcopy(name, E.path, sizeof name);
-    for (uint32_t i = 0; i < COLS; ++i)
+    for (uint32_t i = 0; i < E.cols; ++i)
         text[i] = ' ';
-    text[COLS] = 0;
-    console_put(STATUS_ROW, 0, text, STATUS_COLOR);
+    text[E.cols] = 0;
+    console_put(E.text_rows, 0, text, STATUS_COLOR);
 
     if (E.message[0])
-        console_put(STATUS_ROW, 0, E.message, E.message_is_error ? ERROR_COLOR : STATUS_COLOR);
+        console_put(E.text_rows, 0, E.message, E.message_is_error ? ERROR_COLOR : STATUS_COLOR);
     else if (E.mode == INSERT)
-        console_put(STATUS_ROW, 0, "-- INSERT --", MODE_COLOR);
+        console_put(E.text_rows, 0, "-- INSERT --", MODE_COLOR);
 
-    char status[COLS + 1];
+    char status[MAX_COLUMNS + 1];
     ksnprintf(status, sizeof status, "%s%s", name, right);
     uint32_t length = (uint32_t)strlen(status);
-    uint32_t start = length < 40 ? COLS - 1 - length : 40;
-    console_put(STATUS_ROW, start, status, STATUS_COLOR);
+    uint32_t start = length < 40 ? E.cols - 1 - length : 40;
+    console_put(E.text_rows, start, status, STATUS_COLOR);
 
-    console_place_cursor(TEXT_TOP + (E.row - E.top), gutter + (E.col - E.left));
+    console_place_cursor((E.row - E.top), gutter + (E.col - E.left));
 }
 
 /* ---- entry point ------------------------------------------------------ */
 
+static void edit(struct fs_node *cwd, const char *path);
+
+/* The editor's state is one global, so one vi at a time across terminals. */
 void vi_edit(struct fs_node *cwd, const char *path)
+{
+    static int open;
+    if (open) {
+        kprintf("vi: already open in another terminal\n");
+        return;
+    }
+    open = 1;
+    edit(cwd, path);
+    open = 0;
+}
+
+static void edit(struct fs_node *cwd, const char *path)
 {
     memset(&E, 0, sizeof E);
     count = 0;
@@ -956,12 +980,12 @@ void vi_edit(struct fs_node *cwd, const char *path)
         }
         if (file) {
             load_text(file->data, file->size);
-            char text[COLS + 1];
+            char text[MAX_COLUMNS + 1];
             ksnprintf(text, sizeof text, "\"%s\" %uL, %uB", path, E.count, file->size);
             say(text);
         } else {
             load_text("", 0);
-            char text[COLS + 1];
+            char text[MAX_COLUMNS + 1];
             ksnprintf(text, sizeof text, "\"%s\" [New File]", path);
             say(text);
         }

@@ -126,8 +126,8 @@ void mouse_set_bounds(uint32_t w, uint32_t h)
     uint32_t flags = irq_save();
     width = w ? w : 1;
     height = h ? h : 1;
-    state.x = clamp(state.x, width);
-    state.y = clamp(state.y, height);
+    state.x = (int32_t)width / 2; /* a new screen: start in its middle */
+    state.y = (int32_t)height / 2;
     irq_restore(flags);
 }
 

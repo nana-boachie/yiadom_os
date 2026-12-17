@@ -1,4 +1,6 @@
 #include "keyboard.h"
+#include "console.h"
+#include "desktop.h"
 #include "idt.h"
 #include "io.h"
 #include "process.h"
@@ -7,8 +9,8 @@
 
 enum {
     DATA_PORT = 0x60, STATUS_PORT = 0x64,
-    LEFT_SHIFT = 0x2A, RIGHT_SHIFT = 0x36, CTRL = 0x1D, CAPS_LOCK = 0x3A,
-    RELEASED = 0x80, EXTENDED = 0xE0, BUFFER_SIZE = 128,
+    LEFT_SHIFT = 0x2A, RIGHT_SHIFT = 0x36, CTRL = 0x1D, ALT = 0x38, CAPS_LOCK = 0x3A,
+    RELEASED = 0x80, EXTENDED = 0xE0,
 };
 
 /* Scancode set 1, codes 0x00-0x39. */
@@ -19,18 +21,28 @@ static const char shift_map[59] =
     "\0\033" "!@#$%^&*()_+" "\b\t" "QWERTYUIOP{}" "\n\0" "ASDFGHJKL:\"~"
     "\0|" "ZXCVBNM<>?" "\0*\0 ";
 
-static uint8_t buffer[BUFFER_SIZE];
-static volatile unsigned head, tail;
-static int shift, ctrl, caps, extended;
-static struct task *waiter;
+static int shift, ctrl, alt, caps, extended;
 
+/* Keys go to the focused terminal's queue. */
 static void push(uint8_t key)
 {
-    unsigned next = (head + 1) % BUFFER_SIZE;
-    if (next != tail) {
-        buffer[head] = key;
-        head = next;
+    struct terminal *t = console_focused();
+    if (!t)
+        return;
+    unsigned next = (t->head + 1) % TERMINAL_KEYS;
+    if (next != t->tail) {
+        t->keys[t->head] = key;
+        t->head = next;
     }
+}
+
+static int wake(struct terminal *t)
+{
+    if (!t || !t->waiter || t->head == t->tail)
+        return 0;
+    task_unblock(t->waiter);
+    t->waiter = 0;
+    return 1;
 }
 
 /* Extended (0xE0-prefixed) keys: arrows and the navigation block. */
@@ -72,6 +84,13 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
             shift = !released;
     } else if (code == CTRL) {
         ctrl = !released; /* left and right Ctrl */
+    } else if (code == ALT) {
+        alt = !released;  /* left and right Alt: the desktop's keys */
+    } else if (!released && alt && desktop_active()) {
+        int key = was_extended ? extended_key(code) : code < sizeof normal_map - 1 ? normal_map[code] : 0;
+        if (shift && key == '\t')
+            key = KEY_BACKTAB;
+        desktop_hotkey(key);
     } else if (code == CAPS_LOCK) {
         if (!released)
             caps = !caps;
@@ -88,7 +107,7 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
         if (ctrl && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
             c = (char)(c & 0x1F);
         /* Ctrl+C stops the program in the foreground, if one is running. */
-        if (c == 3 && process_interrupt()) {
+        if (c == 3 && process_interrupt(console_focused())) {
             if (task_current()->state == TASK_DEAD)
                 return schedule(frame);
             return scheduler_wake(frame);
@@ -97,27 +116,28 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
             push((uint8_t)c);
     }
 
-    if (waiter && head != tail) {
-        task_unblock(waiter);
-        waiter = 0;
-        return scheduler_wake(frame);
-    }
-    return frame;
+    return wake(console_focused()) ? scheduler_wake(frame) : frame;
+}
+
+int keyboard_wake_terminal(struct terminal *t)
+{
+    if (!t || !t->waiter)
+        return 0;
+    task_unblock(t->waiter);
+    t->waiter = 0;
+    return 1;
 }
 
 int keyboard_wake(void)
 {
-    if (!waiter)
-        return 0;
-    task_unblock(waiter);
-    waiter = 0;
-    return 1;
+    return keyboard_wake_terminal(console_focused());
 }
 
 void keyboard_forget(struct task *task)
 {
-    if (waiter == task)
-        waiter = 0;
+    struct terminal *t = console_terminal_of(task);
+    if (t && t->waiter == task)
+        t->waiter = 0;
 }
 
 void keyboard_init(void)
@@ -134,18 +154,19 @@ int keyboard_getkey(void)
 
 int keyboard_getkey_or(int (*stop)(void))
 {
+    struct terminal *t = console_terminal();
     uint32_t flags = irq_save();
-    while (head == tail) {
+    while (t->head == t->tail) {
         if (stop && stop()) {
-            waiter = 0;
+            t->waiter = 0;
             irq_restore(flags);
             return -1;
         }
-        waiter = task_current();
+        t->waiter = task_current();
         task_block();
     }
-    uint8_t key = buffer[tail];
-    tail = (tail + 1) % BUFFER_SIZE;
+    uint8_t key = t->keys[t->tail];
+    t->tail = (t->tail + 1) % TERMINAL_KEYS;
     irq_restore(flags);
     return key;
 }
