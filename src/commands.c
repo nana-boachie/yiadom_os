@@ -152,7 +152,11 @@ static void cmd_help(int argc, char **argv)
                 return;
             }
         }
-        fail("help", argv[1], "no such command");
+        const char *about = process_program_help(argv[1]);
+        if (about)
+            kprintf("%s\n(a program in /bin)\n", about);
+        else
+            fail("help", argv[1], "no such command");
         return;
     }
     static const char *const groups[] = {"Files", "Time", "System", "Shell", "Programs"};
@@ -200,13 +204,6 @@ static void cmd_clear(int argc, char **argv)
     console_clear();
 }
 
-static void cmd_echo(int argc, char **argv)
-{
-    char text[256];
-    join_args(argc, argv, 1, text, sizeof text);
-    kprintf("%s\n", text);
-}
-
 static void cmd_history(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -217,47 +214,6 @@ static void cmd_history(int argc, char **argv)
 
 /* ---- files ------------------------------------------------------------ */
 
-static void list_entry(const struct fs_node *node)
-{
-    if (node->is_dir) {
-        uint8_t saved = console_get_color();
-        console_set_color(DIR_COLOR);
-        kprintf("  %s/\n", node->name);
-        console_set_color(saved);
-    } else {
-        kprintf("  %-30s %8u bytes\n", node->name, node->size);
-    }
-}
-
-static void list(const char *path, int heading)
-{
-    struct fs_node *node = fs_lookup(shell_cwd, path);
-    if (!node) {
-        fail("ls", path, fs_error(FS_NOT_FOUND));
-        return;
-    }
-    if (!node->is_dir) {
-        list_entry(node);
-        return;
-    }
-    if (heading)
-        kprintf("%s:\n", path);
-    if (!node->children)
-        kprintf("  (empty)\n");
-    for (const struct fs_node *c = node->children; c; c = c->next)
-        list_entry(c);
-}
-
-static void cmd_ls(int argc, char **argv)
-{
-    if (argc < 2) {
-        list(".", 0);
-        return;
-    }
-    for (int i = 1; i < argc; ++i)
-        list(argv[i], argc > 2);
-}
-
 static void cmd_cd(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : "/home";
@@ -267,7 +223,7 @@ static void cmd_cd(int argc, char **argv)
     else if (!node->is_dir)
         fail("cd", path, fs_error(FS_NOT_DIR));
     else
-        shell_cwd = node;
+        fs_keep(shell_cwd = node);
 }
 
 static void cmd_pwd(int argc, char **argv)
@@ -278,173 +234,6 @@ static void cmd_pwd(int argc, char **argv)
     kprintf("%s\n", path);
 }
 
-static int make_parents(const char *path)
-{
-    char partial[FS_PATH_MAX];
-    size_t length = strlen(path);
-    if (length >= sizeof partial)
-        return FS_BAD_NAME;
-    for (size_t i = 1; i <= length; ++i) {
-        if (i != length && path[i] != '/')
-            continue;
-        memcpy(partial, path, i);
-        partial[i] = 0;
-        struct fs_node *node = fs_lookup(shell_cwd, partial);
-        if (node) {
-            if (!node->is_dir)
-                return FS_NOT_DIR;
-            continue;
-        }
-        int result = fs_create(shell_cwd, partial, 1, 0);
-        if (result != FS_OK)
-            return result;
-    }
-    return FS_OK;
-}
-
-static void cmd_mkdir(int argc, char **argv)
-{
-    int parents = argc > 1 && !strcmp(argv[1], "-p");
-    int first = parents ? 2 : 1;
-    if (argc <= first) {
-        usage("mkdir");
-        return;
-    }
-    for (int i = first; i < argc; ++i) {
-        int result = parents ? make_parents(argv[i]) : fs_create(shell_cwd, argv[i], 1, 0);
-        if (result != FS_OK)
-            fail("mkdir", argv[i], fs_error(result));
-    }
-}
-
-static void cmd_touch(int argc, char **argv)
-{
-    if (argc < 2) {
-        usage("touch");
-        return;
-    }
-    for (int i = 1; i < argc; ++i) {
-        if (fs_lookup(shell_cwd, argv[i]))
-            continue;
-        int result = fs_create(shell_cwd, argv[i], 0, 0);
-        if (result != FS_OK)
-            fail("touch", argv[i], fs_error(result));
-    }
-}
-
-static struct fs_node *open_file(const char *command, const char *path)
-{
-    struct fs_node *node = fs_lookup(shell_cwd, path);
-    if (!node)
-        fail(command, path, fs_error(FS_NOT_FOUND));
-    else if (node->is_dir)
-        fail(command, path, fs_error(FS_IS_DIR));
-    else
-        return node;
-    return 0;
-}
-
-static void cmd_cat(int argc, char **argv)
-{
-    if (argc < 2 && shell_has_input) {
-        write_bytes(shell_input, shell_input_length);
-        return;
-    }
-    if (argc < 2) {
-        usage("cat");
-        return;
-    }
-    for (int i = 1; i < argc; ++i) {
-        struct fs_node *file = open_file("cat", argv[i]);
-        if (!file || !file->size)
-            continue;
-        write_bytes(file->data, file->size);
-        if (file->data[file->size - 1] != '\n')
-            kprintf("\n");
-    }
-}
-
-static void cmd_write(int argc, char **argv)
-{
-    if (argc < 2) {
-        usage("write");
-        return;
-    }
-    struct fs_node *file = fs_lookup(shell_cwd, argv[1]);
-    int result = FS_OK;
-    if (!file)
-        result = fs_create(shell_cwd, argv[1], 0, &file);
-    char text[256];
-    join_args(argc, argv, 2, text, sizeof text - 1);
-    size_t length = strlen(text);
-    text[length++] = '\n';
-    if (result == FS_OK)
-        result = fs_write(file, text, (uint32_t)length, 0);
-    if (result != FS_OK)
-        fail("write", argv[1], fs_error(result));
-}
-
-static void cmd_rm(int argc, char **argv)
-{
-    int recursive = argc > 1 && !strcmp(argv[1], "-r");
-    int first = recursive ? 2 : 1;
-    if (argc <= first) {
-        usage("rm");
-        return;
-    }
-    for (int i = first; i < argc; ++i) {
-        int result = fs_remove(shell_cwd, argv[i], recursive);
-        if (result == FS_NOT_EMPTY)
-            fail("rm", argv[i], "folder is not empty (use rm -r)");
-        else if (result != FS_OK)
-            fail("rm", argv[i], fs_error(result));
-    }
-}
-
-static void cmd_mv(int argc, char **argv)
-{
-    if (argc != 3) {
-        usage("mv");
-        return;
-    }
-    int result = fs_move(shell_cwd, argv[1], argv[2]);
-    if (result != FS_OK)
-        fail("mv", argv[1], fs_error(result));
-}
-
-static void cmd_cp(int argc, char **argv)
-{
-    if (argc != 3) {
-        usage("cp");
-        return;
-    }
-    int result = fs_copy(shell_cwd, argv[1], argv[2]);
-    if (result != FS_OK)
-        fail("cp", argv[1], fs_error(result));
-}
-
-static void tree(const struct fs_node *node, char *indent, unsigned depth)
-{
-    for (const struct fs_node *c = node->children; c; c = c->next) {
-        int last = !c->next;
-        kprintf("%s%s", indent, last ? "`-- " : "|-- ");
-        if (c->is_dir) {
-            uint8_t saved = console_get_color();
-            console_set_color(DIR_COLOR);
-            kprintf("%s/\n", c->name);
-            console_set_color(saved);
-            if (depth < 15) {
-                size_t length = strlen(indent);
-                strlcopy(indent + length, last ? "    " : "|   ", 5);
-                tree(c, indent, depth + 1);
-                indent[length] = 0;
-            }
-        } else {
-            kprintf("%s (%u bytes)\n", c->name, c->size);
-        }
-    }
-}
-
 static void cmd_vi(int argc, char **argv)
 {
     if (argc > 2) {
@@ -452,60 +241,6 @@ static void cmd_vi(int argc, char **argv)
         return;
     }
     vi_edit(shell_cwd, argc > 1 ? argv[1] : 0);
-}
-
-static void cmd_tree(int argc, char **argv)
-{
-    const char *path = argc > 1 ? argv[1] : ".";
-    struct fs_node *node = fs_lookup(shell_cwd, path);
-    if (!node) {
-        fail("tree", path, fs_error(FS_NOT_FOUND));
-        return;
-    }
-    char name[FS_PATH_MAX];
-    fs_path(node, name, sizeof name);
-    kprintf("%s\n", name);
-    if (!node->is_dir)
-        return;
-    char indent[80];
-    indent[0] = 0;
-    tree(node, indent, 0);
-    uint32_t files = 0, dirs = 0, bytes = 0;
-    fs_usage(node, &files, &dirs, &bytes);
-    kprintf("\n%u folders, %u files, %u bytes\n", dirs - 1, files, bytes);
-}
-
-static void count_text(const char *data, uint32_t size, const char *name)
-{
-    uint32_t lines = 0, words = 0;
-    int in_word = 0;
-    for (uint32_t j = 0; j < size; ++j) {
-        char c = data[j];
-        if (c == '\n')
-            ++lines;
-        int space = c == ' ' || c == '\n' || c == '\t';
-        if (!space && !in_word)
-            ++words;
-        in_word = !space;
-    }
-    kprintf("%6u lines %6u words %6u bytes%s%s\n", lines, words, size, *name ? "  " : "", name);
-}
-
-static void cmd_wc(int argc, char **argv)
-{
-    if (argc < 2 && shell_has_input) {
-        count_text(shell_input, shell_input_length, "");
-        return;
-    }
-    if (argc < 2) {
-        usage("wc");
-        return;
-    }
-    for (int i = 1; i < argc; ++i) {
-        struct fs_node *file = open_file("wc", argv[i]);
-        if (file)
-            count_text(file->data, file->size, argv[i]);
-    }
 }
 
 /* ---- time ------------------------------------------------------------- */
@@ -782,19 +517,9 @@ static void cmd_shutdown(int argc, char **argv)
 /* ---- table ------------------------------------------------------------ */
 
 const struct command shell_commands[] = {
-    {"ls", "Files", "ls [path...]", "List a folder's contents (default: the current folder).", cmd_ls},
     {"cd", "Files", "cd [path]", "Change the current folder (default: /home).", cmd_cd},
     {"pwd", "Files", "pwd", "Print the current folder.", cmd_pwd},
-    {"mkdir", "Files", "mkdir [-p] path...", "Create folders; -p also creates missing parents.", cmd_mkdir},
-    {"touch", "Files", "touch file...", "Create empty files if they do not exist.", cmd_touch},
-    {"cat", "Files", "cat [file...]", "Print files, or what is piped in: ls | cat.", cmd_cat},
-    {"write", "Files", "write file text...", "Replace a file's contents with one line of text.", cmd_write},
-    {"rm", "Files", "rm [-r] path...", "Delete files, or folders with -r.", cmd_rm},
-    {"mv", "Files", "mv from to", "Move or rename a file or folder.", cmd_mv},
-    {"cp", "Files", "cp from to", "Copy a file.", cmd_cp},
     {"vi", "Files", "vi [file]", "Edit a file. i inserts, Esc returns to commands, :wq saves and quits, :q! quits without saving.", cmd_vi},
-    {"tree", "Files", "tree [path]", "Show a folder and everything inside it.", cmd_tree},
-    {"wc", "Files", "wc [file...]", "Count lines, words and bytes of files, or of what is piped in: primes 100 | wc.", cmd_wc},
     {"date", "Time", "date", "Show the date and time from the real-time clock.", cmd_date},
     {"uptime", "Time", "uptime", "Time since boot.", cmd_uptime},
     {"calc", "Time", "calc expression", "Integer arithmetic: + - * / % ( ), hex like 0xFF.", cmd_calc},
@@ -816,7 +541,6 @@ const struct command shell_commands[] = {
     {"shutdown", "System", "shutdown", "Power off (QEMU).", cmd_shutdown},
     {"help", "Shell", "help [command]", "List commands or explain one.", cmd_help},
     {"clear", "Shell", "clear", "Clear the screen (also Ctrl+L).", cmd_clear},
-    {"echo", "Shell", "echo text...", "Print text. Try: echo hello > note.txt", cmd_echo},
     {"history", "Shell", "history", "Show recent commands (Up/Down recall them).", cmd_history},
 };
 const unsigned shell_command_count = sizeof shell_commands / sizeof shell_commands[0];

@@ -19,11 +19,27 @@ enum {
     HEAP_LIMIT = STACK_BOTTOM - 0x100000, /* a 1 MiB gap catches overflows */
 };
 enum { MAX_ARGS = 16, MAX_PROCESSES = 7 /* one less than the page directories */ };
+enum { MAX_HANDLES = 32, FIRST_HANDLE = 3 /* 0, 1, 2: input, output, errors */ };
+enum { OPEN_READ = 1, OPEN_WRITE = 2, OPEN_CREATE = 4, OPEN_TRUNCATE = 8, OPEN_APPEND = 16 };
 
 enum {
     SYS_EXIT, SYS_WRITE, SYS_READ_LINE, SYS_GET_KEY, SYS_SLEEP, SYS_TIME,
     SYS_GETPID, SYS_SBRK, SYS_READ_FILE, SYS_WRITE_FILE, SYS_APPEND_FILE,
-    SYS_SPAWN, SYS_WAIT,
+    SYS_SPAWN, SYS_WAIT, SYS_OPEN, SYS_CLOSE, SYS_READ, SYS_WRITE_TO, SYS_SEEK, SYS_STAT,
+    SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR,
+};
+
+/* An open file or folder. Folders are read one entry at a time. */
+struct handle {
+    struct fs_node *node; /* 0 = a free slot */
+    uint32_t position;    /* byte offset, or the next entry of a folder */
+    uint8_t flags;
+};
+
+/* What stat and read_dir fill in for a program. */
+struct entry {
+    uint32_t size, is_dir;
+    char name[FS_NAME_MAX];
 };
 
 /* The programs built into the kernel image (see build.ps1). */
@@ -31,6 +47,7 @@ struct builtin_program {
     const char *name;
     const uint8_t *data;
     uint32_t size;
+    const char *help; /* the first line of its source's documentation */
 };
 extern const struct builtin_program builtin_programs[];
 extern const uint32_t builtin_program_count;
@@ -64,6 +81,7 @@ struct process {
     char redirect[FS_PATH_MAX]; /* absolute path for > or >>, "" for none */
     char *out;                  /* output collected for `redirect` */
     uint32_t out_length, out_capacity;
+    struct handle handles[MAX_HANDLES];
 };
 
 static struct process processes[MAX_PROCESSES];
@@ -637,6 +655,11 @@ void process_task_ended(struct task *t)
     struct process *p = by_pid(t->id);
     if (!p || p->task != t)
         return;
+    for (int i = 0; i < MAX_HANDLES; ++i)
+        if (p->handles[i].node) {
+            --p->handles[i].node->opens;
+            p->handles[i].node = 0;
+        }
     struct pipe *in = p->in, *out = p->pipe_out;
     pipe_forget(in, t);
     pipe_forget(out, t);
@@ -785,6 +808,211 @@ static int32_t save_file(struct process *me, uint32_t path_address, uint32_t dat
     return result == FS_OK ? (int32_t)length : -1;
 }
 
+/* ---- file handles ------------------------------------------------------ */
+
+static struct handle *handle(struct process *me, uint32_t number)
+{
+    uint32_t i = number - FIRST_HANDLE;
+    return number >= FIRST_HANDLE && i < MAX_HANDLES && me->handles[i].node ? &me->handles[i] : 0;
+}
+
+/* Errors go back to programs as negative fs_result codes. */
+static int32_t open_file(struct process *me, uint32_t path_address, uint32_t flags)
+{
+    const char *path = user_path(path_address);
+    if (!path)
+        return -FS_BAD_NAME;
+    int slot = -1;
+    for (int i = MAX_HANDLES - 1; i >= 0; --i)
+        if (!me->handles[i].node)
+            slot = i;
+    if (slot < 0)
+        return -FS_TOO_MANY;
+    struct fs_node *node = fs_lookup(folder(me), path);
+    int result = FS_OK;
+    if (!node && (flags & OPEN_CREATE))
+        result = fs_create(folder(me), path, 0, &node);
+    else if (!node)
+        result = FS_NOT_FOUND;
+    else if (node->is_dir && (flags & OPEN_WRITE))
+        result = FS_IS_DIR;
+    else if ((flags & (OPEN_WRITE | OPEN_TRUNCATE)) == (OPEN_WRITE | OPEN_TRUNCATE) && node->size)
+        result = fs_write(node, "", 0, 0);
+    if (result != FS_OK)
+        return -result;
+    uint32_t irq = irq_save();
+    ++node->opens;
+    irq_restore(irq);
+    me->handles[slot].node = node;
+    me->handles[slot].position = 0;
+    me->handles[slot].flags = (uint8_t)flags;
+    return slot + FIRST_HANDLE;
+}
+
+static int32_t close_file(struct process *me, uint32_t number)
+{
+    struct handle *h = handle(me, number);
+    if (!h)
+        return -1;
+    uint32_t irq = irq_save();
+    --h->node->opens;
+    h->node = 0;
+    irq_restore(irq);
+    return 0;
+}
+
+/* Handle 0: the program's input, as raw bytes (a typed line ends in \n). */
+static int32_t read_input(struct process *me, char *buffer, uint32_t capacity)
+{
+    if (me->in)
+        return pipe_read(me->in, buffer, capacity);
+    wait_for_terminal(me);
+    int32_t n = read_line(buffer, capacity - 1);
+    if (n < 0)
+        return 0; /* Ctrl+D */
+    buffer[n] = '\n';
+    return n + 1;
+}
+
+static int32_t read_handle(struct process *me, uint32_t number, uint32_t buffer, uint32_t length)
+{
+    if (!user_range(buffer, length) || !length)
+        return length ? -1 : 0;
+    if (number == 0)
+        return read_input(me, (char *)buffer, length);
+    struct handle *h = handle(me, number);
+    if (!h || !(h->flags & OPEN_READ))
+        return -1;
+    if (h->node->is_dir)
+        return -FS_IS_DIR;
+    uint32_t n = fs_read_at(h->node, h->position, (char *)buffer, length);
+    h->position += n;
+    return (int32_t)n;
+}
+
+/* Output for handle 1: into the pipe, the > file, or the screen. Returns
+   0 if the program must stop because nobody reads its pipe any more. */
+static int write_output(struct process *me, const char *data, uint32_t length)
+{
+    if (me->pipe_out)
+        return pipe_write(me->pipe_out, data, length) >= 0;
+    struct process *owner = output_owner(me);
+    for (uint32_t i = 0; i < length; ++i) {
+        if (owner)
+            collect(owner, data[i]);
+        else
+            console_putc(data[i]);
+    }
+    return 1;
+}
+
+static int32_t write_handle(struct process *me, uint32_t number, uint32_t data, uint32_t length)
+{
+    if (!length)
+        return handle(me, number) || number == 2 ? 0 : -1;
+    if (!user_range(data, length))
+        return -1;
+    if (number == 2) { /* errors always reach the screen */
+        for (uint32_t i = 0; i < length; ++i)
+            console_putc(((const char *)data)[i]);
+        return (int32_t)length;
+    }
+    struct handle *h = handle(me, number);
+    if (!h || !(h->flags & OPEN_WRITE))
+        return -1;
+    if (h->flags & OPEN_APPEND)
+        h->position = h->node->size;
+    /* Copy first: a bad buffer then faults before the file is touched. */
+    char *copy = kmalloc(length ? length : 1);
+    if (!copy)
+        return -FS_NO_MEMORY;
+    memcpy(copy, (const void *)data, length);
+    int result = fs_write_at(h->node, h->position, copy, length);
+    kfree(copy);
+    if (result != FS_OK)
+        return -result;
+    h->position += length;
+    return (int32_t)length;
+}
+
+static int32_t seek(struct process *me, uint32_t number, int32_t offset, uint32_t from)
+{
+    struct handle *h = handle(me, number);
+    if (!h || h->node->is_dir || from > 2)
+        return -1;
+    int64_t base = from == 0 ? 0 : from == 1 ? h->position : h->node->size;
+    int64_t target = base + offset;
+    if (target < 0 || target > 0x10000000)
+        return -1;
+    h->position = (uint32_t)target;
+    return (int32_t)target;
+}
+
+static int copy_entry(const struct fs_node *node, uint32_t out)
+{
+    if (!user_range(out, sizeof(struct entry)))
+        return 0;
+    struct entry *e = (struct entry *)out;
+    e->size = node->is_dir ? 0 : node->size;
+    e->is_dir = (uint32_t)node->is_dir;
+    strlcopy(e->name, node->parent ? node->name : "/", sizeof e->name);
+    return 1;
+}
+
+static int32_t stat(struct process *me, uint32_t path_address, uint32_t out)
+{
+    const char *path = user_path(path_address);
+    struct fs_node *node = path ? fs_lookup(folder(me), path) : 0;
+    if (!node)
+        return -FS_NOT_FOUND;
+    return copy_entry(node, out) ? 0 : -1;
+}
+
+/* The next entry of an open folder: 1, or 0 after the last. */
+static int32_t read_dir(struct process *me, uint32_t number, uint32_t out)
+{
+    struct handle *h = handle(me, number);
+    if (!h || !h->node->is_dir)
+        return -FS_NOT_DIR;
+    uint32_t irq = irq_save();
+    const struct fs_node *c = h->node->children;
+    for (uint32_t i = 0; c && i < h->position; ++i)
+        c = c->next;
+    struct entry e;
+    if (c) {
+        e.size = c->is_dir ? 0 : c->size;
+        e.is_dir = (uint32_t)c->is_dir;
+        strlcopy(e.name, c->name, sizeof e.name);
+    }
+    irq_restore(irq);
+    if (!c)
+        return 0;
+    if (!user_range(out, sizeof e))
+        return -1;
+    memcpy((void *)out, &e, sizeof e);
+    ++h->position;
+    return 1;
+}
+
+static int32_t path_call(struct process *me, uint32_t call, uint32_t a, uint32_t b)
+{
+    const char *path = user_path(a);
+    if (!path)
+        return -FS_BAD_NAME;
+    int result;
+    if (call == SYS_MAKE_DIR) {
+        result = fs_create(folder(me), path, 1, 0);
+    } else if (call == SYS_REMOVE) {
+        result = fs_remove(folder(me), path, (int)b);
+    } else {
+        char from[FS_PATH_MAX];
+        strlcopy(from, path, sizeof from); /* user_path may reuse nothing, but be safe */
+        const char *to = user_path(b);
+        result = to ? fs_move(folder(me), from, to) : FS_BAD_NAME;
+    }
+    return -result;
+}
+
 static int32_t grow_heap(struct task *t, int32_t increment)
 {
     uint32_t old = t->brk;
@@ -813,21 +1041,22 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         task_finish(self, (int)a);
         return schedule(frame);
     case SYS_WRITE:
-        if (me->pipe_out && user_range(a, b)) {
-            if (pipe_write(me->pipe_out, (const char *)a, b) < 0) {
+    case SYS_WRITE_TO:
+        if (frame->eax == SYS_WRITE) { /* write(buffer, length) = write_to(1, ...) */
+            c = b;
+            b = a;
+            a = 1;
+        }
+        if (a == 1 && !c) {
+            result = 0;
+        } else if (a == 1 && user_range(b, c)) {
+            if (!write_output(me, (const char *)b, c)) {
                 task_finish(self, 141); /* nobody reads any more: stop quietly */
                 return schedule(frame);
             }
-            result = (int32_t)b;
-        } else if (user_range(a, b)) {
-            struct process *owner = output_owner(me);
-            for (uint32_t i = 0; i < b; ++i) {
-                if (owner)
-                    collect(owner, ((const char *)a)[i]);
-                else
-                    console_putc(((const char *)a)[i]);
-            }
-            result = (int32_t)b;
+            result = (int32_t)c;
+        } else if (a != 1) {
+            result = write_handle(me, a, b, c);
         }
         break;
     case SYS_READ_LINE:
@@ -864,7 +1093,7 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         const char *path = user_path(a);
         struct fs_node *file = path ? fs_lookup(folder(me), path) : 0;
         if (file && !file->is_dir && user_range(b, c)) {
-            memcpy((void *)b, file->data, file->size < c ? file->size : c);
+            fs_read_at(file, 0, (char *)b, c);
             result = (int32_t)file->size;
         }
         break;
@@ -878,6 +1107,34 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         break;
     case SYS_WAIT:
         result = wait_child(me, a);
+        break;
+    case SYS_OPEN:
+        result = open_file(me, a, b);
+        break;
+    case SYS_CLOSE:
+        result = close_file(me, a);
+        break;
+    case SYS_READ:
+        result = read_handle(me, a, b, c);
+        break;
+    case SYS_SEEK:
+        result = seek(me, a, (int32_t)b, c);
+        break;
+    case SYS_STAT:
+        result = stat(me, a, b);
+        break;
+    case SYS_READ_DIR:
+        result = read_dir(me, a, b);
+        break;
+    case SYS_MAKE_DIR:
+    case SYS_REMOVE:
+    case SYS_RENAME:
+        result = path_call(me, frame->eax, a, b);
+        break;
+    case SYS_COLOR: /* only when writing to the screen */
+        if (!me->pipe_out && !output_owner(me))
+            console_set_color((uint8_t)a);
+        result = 0;
         break;
     }
     frame->eax = (uint32_t)result;
@@ -913,6 +1170,14 @@ struct interrupt_frame *process_fault(struct interrupt_frame *frame, const char 
 }
 
 /* ---- built-in programs -------------------------------------------------- */
+
+const char *process_program_help(const char *name)
+{
+    for (uint32_t i = 0; i < builtin_program_count; ++i)
+        if (!strcmp(builtin_programs[i].name, name))
+            return builtin_programs[i].help;
+    return 0;
+}
 
 void process_install_programs(void)
 {

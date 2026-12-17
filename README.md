@@ -102,8 +102,9 @@ clock, uptime, task count and free memory.
   quotes, `>` / `>>` to save any command's output to a file, `<` to read
   one, and `|` pipes. Output
   from background tasks never garbles the line you are typing.
-- **Files**: an in-memory filesystem (lost on reboot) with `/home`, `/etc`
-  and `/tmp`. The shell starts in `/home`.
+- **Files**: an in-memory filesystem with `/home`, `/etc` and `/tmp`, saved
+  to disk. The shell starts in `/home`. Programs open files and folders by
+  handle (up to 32 each); a file that is open can't be deleted.
 - **Clock**: the CMOS real-time clock drives `date` and the status bar.
 - **vi**: a full-screen editor. Normal, Insert, `:` and `/` modes; counts
   (`3dd`, `5j`); `h j k l` and arrows, `w b 0 ^ $ gg G`, PageUp/PageDown;
@@ -113,10 +114,10 @@ clock, uptime, task count and free memory.
 
 | Group | Commands |
 | --- | --- |
-| Files | `ls`, `cd`, `pwd`, `mkdir [-p]`, `touch`, `cat`, `vi`, `write`, `rm [-r]`, `mv`, `cp`, `tree`, `wc` (`cat` and `wc` with no file read piped input) |
+| Files | `cd`, `pwd`, `vi` (the other file commands are programs, below) |
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
 | System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
-| Shell | `help [command]`, `clear`, `echo`, `history` |
+| Shell | `help [command]` (programs too), `clear`, `history` |
 | Programs | `jobs`, `fg [job]`, `kill %job`, plus every program in `/bin` |
 
 Examples:
@@ -171,6 +172,12 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `sort [-r] [-n]` | Lines in order; `-n` by number, `-r` reversed |
 | `uniq [-c]` | Drops repeated lines; `-c` counts them |
 | `upper` | Capital letters |
+| `ls [path...]`, `tree [path]` | Folder listings, read entry by entry through a folder handle |
+| `cat [file...]`, `wc [file...]` | Files by handle, or the input when given no file |
+| `cp`, `mv`, `rm [-r]`, `mkdir [-p]`, `touch`, `write file text` | Changing files and folders |
+| `echo text...` | Prints its arguments |
+
+Each program's first `//!` line is its help: `help ls` shows it.
 
 The filters read what is piped in, a file sent with `<`, or what you type
 (end it with Ctrl+D).
@@ -192,11 +199,15 @@ fn main(args: Args) -> i32 {
 }
 ```
 
-`user/sys.rs` is the runtime: `print`, `print_num`, `Output` (buffered
-output, much faster into a pipe), `read_line` (None at the end of input),
+`user/sys.rs` is the runtime: `print`, `print_num`, `eprint` (to the
+screen even inside a pipe), `Output` (buffered output, much faster into a
+pipe), `read_line` (None at the end of input), `read_input`,
 `read_all_lines`, `get_key`, `sleep`, `time_ms`, `pid`, `alloc`,
-`read_file`, `write_file`, `append_file`, `spawn`, `wait`, `parse_int`,
-`has_flag`, `option_num` and `exit`. It avoids `core::fmt` to keep
+`File` (`open` with `READ_ONLY`, `WRITE_ONLY`, `CREATE`, `TRUNCATE`,
+`APPEND`; `read`, `write`, `seek`, `next_entry` for folders; closed when
+dropped), `stat`, `make_dir`, `remove`, `rename`, `error_text`, `fail`,
+`set_color`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
+`parse_int`, `has_flag`, `option_num`, `join_path`, `base_name` and `exit`. It avoids `core::fmt` to keep
 programs to a few KiB.
 
 System calls (`int 0x80`; eax = number, ebx/ecx/edx = arguments, result in
@@ -216,6 +227,19 @@ eax, -1 on error):
 | 9, 10 | write_file, append_file | path, buffer, length |
 | 11 | spawn | command line, length; returns the new process id |
 | 12 | wait | process id of a child; returns its exit code |
+| 13 | open | path, flags (1 read, 2 write, 4 create, 8 truncate, 16 append); returns a handle |
+| 14 | close | handle |
+| 15 | read | handle, buffer, capacity; 0 at the end. Handle 0 is the input |
+| 16 | write_to | handle, buffer, length. 1 is the output, 2 the screen |
+| 17 | seek | handle, offset, from (0 start, 1 here, 2 end); returns the position |
+| 18 | stat | path, entry (size, is_dir, name[32]) |
+| 19 | read_dir | folder handle, entry; 1 per entry, 0 after the last |
+| 20, 21, 22 | make_dir, remove, rename | path; path, recursive; from, to |
+| 23 | color | text color, when the output is the screen |
+
+File calls return a negative error code on failure (1 not found, 2 already
+exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
+memory, 8 in use, 9 into itself, 10 open in a program, 11 too many open).
 
 Output saved with `>` is collected while the program runs and written to the
 file when it ends (programs it starts write to the same place). Programs
@@ -346,11 +370,14 @@ Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
 filesystem saved to disk, the real-time clock, an interactive shell, vi,
 Rust programs running in ring 3 with system calls, background jobs with
-programs that start other programs, pipes, and booting through GRUB.
+programs that start other programs, pipes, booting through GRUB, and file
+handles (`ls`, `cat` and the other file tools are programs).
 
 Next:
 
-1. Let programs list folders and work with files by handle (open, read,
-   close), so tools like `ls` and `cat` can be programs too.
-2. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. Shell scripts: run a file of commands, and `/etc/startup` at boot.
+2. Programs that know the date and can change folder.
+3. A PS/2 mouse driver, the last piece before a graphical interface.
+4. Graphics mode and windows.
+5. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick).

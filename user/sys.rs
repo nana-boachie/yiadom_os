@@ -26,6 +26,17 @@ const WRITE_FILE: u32 = 9;
 const APPEND_FILE: u32 = 10;
 const SPAWN: u32 = 11;
 const WAIT: u32 = 12;
+const OPEN: u32 = 13;
+const CLOSE: u32 = 14;
+const READ: u32 = 15;
+const WRITE_TO: u32 = 16;
+const SEEK: u32 = 17;
+const STAT: u32 = 18;
+const READ_DIR: u32 = 19;
+const MAKE_DIR: u32 = 20;
+const REMOVE: u32 = 21;
+const RENAME: u32 = 22;
+const COLOR: u32 = 23;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -103,6 +114,30 @@ impl Output {
 
     pub fn num(&mut self, value: i64) {
         self.bytes(decimal(value, &mut [0; 20]));
+    }
+
+    /// `text`, then spaces up to `width` characters.
+    pub fn str_left(&mut self, text: &str, width: usize) {
+        self.str(text);
+        for _ in text.len()..width {
+            self.bytes(b" ");
+        }
+    }
+
+    /// `value`, with spaces in front up to `width` characters.
+    pub fn num_right(&mut self, value: i64, width: usize) {
+        let mut space = [0; 20];
+        let digits = decimal(value, &mut space);
+        for _ in digits.len()..width {
+            self.bytes(b" ");
+        }
+        self.bytes(digits);
+    }
+
+    /// Changes the color for what follows (on the screen only).
+    pub fn color(&mut self, color: u8) {
+        self.flush();
+        set_color(color);
     }
 
     pub fn line(&mut self, text: &str) {
@@ -251,6 +286,176 @@ pub fn spawn(command: &str) -> Option<u32> {
 /// (negative if it crashed). Each child can be waited for once.
 pub fn wait(pid: u32) -> i32 {
     syscall(WAIT, pid, 0, 0)
+}
+
+// ---- files by handle -------------------------------------------------------
+
+/// Flags for File::open; combine them with |.
+pub const READ_ONLY: u32 = 1;
+pub const WRITE_ONLY: u32 = 2;
+pub const CREATE: u32 = 4;
+pub const TRUNCATE: u32 = 8;
+pub const APPEND: u32 = 16;
+
+/// Handles 0, 1 and 2 are always open: input, output and errors.
+pub const INPUT: u32 = 0;
+pub const ERRORS: u32 = 2;
+
+/// Why a file call failed (the kernel's fs_result code).
+pub type Error = i32;
+
+/// The message for an error code, the same wording the kernel uses.
+pub fn error_text(code: Error) -> &'static str {
+    const MESSAGES: [&str; 12] = [
+        "ok", "no such file or folder", "already exists", "not a folder", "is a folder",
+        "folder is not empty", "invalid name", "out of memory", "in use as the current folder",
+        "cannot move a folder into itself", "open in a program", "too many open files",
+    ];
+    MESSAGES.get(code.unsigned_abs() as usize).copied().unwrap_or("failed")
+}
+
+/// Prints "program: what: why" to the screen (handle 2, even in a pipe).
+pub fn fail(program: &str, what: &str, code: Error) {
+    for part in [program, ": ", what, ": ", error_text(code), "\n"] {
+        eprint(part);
+    }
+}
+
+pub fn eprint(text: &str) {
+    syscall(WRITE_TO, ERRORS, text.as_ptr() as u32, text.len() as u32);
+}
+
+/// Text color when printing to the screen (ignored in pipes and files):
+/// background * 16 + foreground, e.g. 0x0B for light cyan on black.
+pub fn set_color(color: u8) {
+    syscall(COLOR, color as u32, 0, 0);
+}
+
+/// Reads raw bytes of input (handle 0): piped in, from < file, or typed (a
+/// whole line at a time, with its newline). 0 at the end (Ctrl+D).
+pub fn read_input(buffer: &mut [u8]) -> usize {
+    let n = syscall(READ, INPUT, buffer.as_mut_ptr() as u32, buffer.len() as u32);
+    if n < 0 { 0 } else { n as usize }
+}
+
+fn result(n: i32) -> Result<u32, Error> {
+    if n < 0 { Err(-n) } else { Ok(n as u32) }
+}
+
+/// What stat and File::next_entry report.
+#[repr(C)]
+pub struct Entry {
+    pub size: u32,
+    is_dir: u32,
+    name: [u8; 32],
+}
+
+impl Entry {
+    pub fn new() -> Self {
+        Entry { size: 0, is_dir: 0, name: [0; 32] }
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.is_dir != 0
+    }
+
+    pub fn name(&self) -> &str {
+        let length = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
+        unsafe { core::str::from_utf8_unchecked(&self.name[..length]) }
+    }
+}
+
+/// An open file or folder; closed when dropped.
+pub struct File(u32);
+
+impl File {
+    /// Opens `path` (relative to the program's folder) with READ_ONLY,
+    /// WRITE_ONLY, CREATE, TRUNCATE and APPEND flags.
+    pub fn open(path: &str, flags: u32) -> Result<File, Error> {
+        let n = with_path(path, |p| syscall(OPEN, p, flags, 0)).unwrap_or(-6);
+        result(n).map(File)
+    }
+
+    /// Reads up to buffer.len() bytes; 0 at the end of the file.
+    pub fn read(&self, buffer: &mut [u8]) -> Result<usize, Error> {
+        result(syscall(READ, self.0, buffer.as_mut_ptr() as u32, buffer.len() as u32)).map(|n| n as usize)
+    }
+
+    pub fn write(&self, data: &[u8]) -> Result<usize, Error> {
+        result(syscall(WRITE_TO, self.0, data.as_ptr() as u32, data.len() as u32)).map(|n| n as usize)
+    }
+
+    /// Moves the position: from 0 = the start, 1 = here, 2 = the end.
+    pub fn seek(&self, offset: i32, from: u32) -> Result<u32, Error> {
+        result(syscall(SEEK, self.0, offset as u32, from))
+    }
+
+    /// For a folder: fills in the next entry; false after the last one.
+    pub fn next_entry(&self, entry: &mut Entry) -> bool {
+        syscall(READ_DIR, self.0, entry as *mut Entry as u32, 0) > 0
+    }
+}
+
+impl Drop for File {
+    fn drop(&mut self) {
+        syscall(CLOSE, self.0, 0, 0);
+    }
+}
+
+/// Size and kind of a file or folder.
+pub fn stat(path: &str) -> Result<Entry, Error> {
+    let mut entry = Entry::new();
+    let n = with_path(path, |p| syscall(STAT, p, &mut entry as *mut Entry as u32, 0)).unwrap_or(-6);
+    result(n).map(|_| entry)
+}
+
+pub fn make_dir(path: &str) -> Result<(), Error> {
+    result(with_path(path, |p| syscall(MAKE_DIR, p, 0, 0)).unwrap_or(-6)).map(|_| ())
+}
+
+/// Removes a file, or a folder (with everything in it if `recursive`).
+pub fn remove(path: &str, recursive: bool) -> Result<(), Error> {
+    result(with_path(path, |p| syscall(REMOVE, p, recursive as u32, 0)).unwrap_or(-6)).map(|_| ())
+}
+
+/// Moves or renames; into `to` if it is a folder.
+pub fn rename(from: &str, to: &str) -> Result<(), Error> {
+    let n = with_path(from, |f| with_path(to, |t| syscall(RENAME, f, t, 0)).unwrap_or(-6)).unwrap_or(-6);
+    result(n).map(|_| ())
+}
+
+/// "dir/name" in `space` (just `name` if dir is "" or name is absolute).
+pub fn join_path<'a>(dir: &str, name: &str, space: &'a mut [u8; 256]) -> &'a str {
+    let mut length = 0;
+    let mut add = |part: &str, length: &mut usize| {
+        let n = part.len().min(space.len() - *length);
+        space[*length..*length + n].copy_from_slice(&part.as_bytes()[..n]);
+        *length += n;
+    };
+    if !dir.is_empty() && !name.starts_with('/') {
+        add(dir, &mut length);
+        if !dir.ends_with('/') {
+            add("/", &mut length);
+        }
+    }
+    add(name, &mut length);
+    unsafe { core::str::from_utf8_unchecked(&space[..length]) }
+}
+
+/// The last part of a path: "a/b/c.txt" gives "c.txt".
+pub fn base_name(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Prints arguments from `first` on, separated by spaces.
+pub fn print_args(out: &mut Output, args: &Args, first: usize) {
+    for i in first..args.len() {
+        if i > first {
+            out.str(" ");
+        }
+        out.str(args.get(i));
+    }
 }
 
 /// Parses an optionally negative decimal number.

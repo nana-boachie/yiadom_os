@@ -483,10 +483,6 @@ static void save_output(const char *name, int append, const struct capture *cap)
 
 /* ---- running command lines -------------------------------------------- */
 
-const char *shell_input;
-uint32_t shell_input_length;
-int shell_has_input;
-
 static void start_error(int code, const char *name, const char *redirect)
 {
     if (code == PROCESS_BAD_FILE)
@@ -623,11 +619,6 @@ static void run_parsed(struct parsed *p, const struct fs_node *input)
             in = out;
             memset(&out, 0, sizeof out);
         }
-        shell_has_input = i || input;
-        shell_input = i ? in.data : input ? input->data : 0;
-        shell_input_length = i ? in.length : input ? input->size : 0;
-        if (in.failed)
-            kprintf("%s: input too large, some was lost\n", s->argv[0]);
 
         if (i == last && !p->redirect) {
             s->command->run(s->argc, s->argv);
@@ -636,7 +627,6 @@ static void run_parsed(struct parsed *p, const struct fs_node *input)
             s->command->run(s->argc, s->argv);
             console_capture(0, 0);
         }
-        shell_has_input = 0;
         if (i == last && p->redirect)
             save_output(p->redirect, p->append, &out);
         if (i < last && !p->stages[i + 1].command) {
@@ -703,6 +693,7 @@ void shell_run(void)
     shell_cwd = fs_lookup(0, "/home");
     if (!shell_cwd)
         shell_cwd = fs_root();
+    fs_keep(shell_cwd);
     commands_start_background();
     commands_print_banner();
 

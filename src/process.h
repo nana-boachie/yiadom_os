@@ -51,6 +51,9 @@ struct interrupt_frame *process_fault(struct interrupt_frame *frame, const char 
    Returns 1 if there was one. */
 int process_interrupt(void);
 
+/* The one-line description of a program built into the kernel, or 0. */
+const char *process_program_help(const char *name);
+
 /* Copies the programs built into the kernel into /bin. */
 void process_install_programs(void);
 

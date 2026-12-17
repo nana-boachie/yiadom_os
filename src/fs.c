@@ -10,6 +10,7 @@ static const char *const messages[] = {
     "ok", "no such file or folder", "already exists", "not a folder",
     "is a folder", "folder is not empty", "invalid name", "out of memory",
     "in use as the current folder", "cannot move a folder into itself",
+    "open in a program", "too many open files",
 };
 
 const char *fs_error(int result)
@@ -185,10 +186,27 @@ static int create_unlocked(struct fs_node *cwd, const char *path, int is_dir, st
     return FS_OK;
 }
 
-/* The shell's current folder and its ancestors must not disappear. */
+static const struct fs_node *kept;
+
+void fs_keep(const struct fs_node *dir)
+{
+    kept = dir;
+}
+
+/* The current folders and their ancestors must not disappear. */
 static int in_use(const struct fs_node *node, const struct fs_node *cwd)
 {
-    return node == &root || (cwd && is_ancestor(node, cwd));
+    return node == &root || (cwd && is_ancestor(node, cwd)) || (kept && is_ancestor(node, kept));
+}
+
+static int has_open(const struct fs_node *node)
+{
+    if (node->opens)
+        return 1;
+    for (const struct fs_node *c = node->children; c; c = c->next)
+        if (has_open(c))
+            return 1;
+    return 0;
 }
 
 static int remove_unlocked(struct fs_node *cwd, const char *path, int recursive)
@@ -200,6 +218,8 @@ static int remove_unlocked(struct fs_node *cwd, const char *path, int recursive)
         return FS_BUSY;
     if (node->is_dir && node->children && !recursive)
         return FS_NOT_EMPTY;
+    if (has_open(node))
+        return FS_OPEN;
     detach(node);
     destroy(node);
     return FS_OK;
@@ -264,29 +284,42 @@ static int copy_unlocked(struct fs_node *cwd, const char *from, const char *to)
     return FS_OK;
 }
 
-static int write_unlocked(struct fs_node *file, const char *data, uint32_t length, int append)
+/* Writes at `at`. With `truncate` the file ends after the new data;
+   otherwise it keeps anything beyond it. A gap fills with zeros. */
+static int write_at_unlocked(struct fs_node *file, uint32_t at, const char *data, uint32_t length,
+                             int truncate)
 {
     if (file->is_dir)
         return FS_IS_DIR;
-    uint32_t start = append ? file->size : 0;
-    uint32_t needed = start + length;
-    if (needed > file->capacity) {
+    uint32_t end = at + length;
+    if (end < at || end > 0x10000000)
+        return FS_NO_MEMORY;
+    uint32_t keep = truncate && at < file->size ? at : file->size;
+    if (end > file->capacity) {
         uint32_t capacity = file->capacity ? file->capacity : 64;
-        while (capacity < needed)
+        while (capacity < end)
             capacity *= 2;
         char *grown = kmalloc(capacity);
         if (!grown)
             return FS_NO_MEMORY;
-        if (start)
-            memcpy(grown, file->data, start);
+        if (keep)
+            memcpy(grown, file->data, keep);
         kfree(file->data);
         file->data = grown;
         file->capacity = capacity;
     }
+    if (at > keep)
+        memset(file->data + keep, 0, at - keep);
     if (length)
-        memcpy(file->data + start, data, length);
-    file->size = needed;
+        memcpy(file->data + at, data, length);
+    if (truncate || end > file->size)
+        file->size = end;
     return FS_OK;
+}
+
+static int write_unlocked(struct fs_node *file, const char *data, uint32_t length, int append)
+{
+    return write_at_unlocked(file, append ? file->size : 0, data, length, !append);
 }
 
 void fs_path(const struct fs_node *node, char *out, size_t size)
@@ -376,6 +409,27 @@ int fs_write(struct fs_node *file, const char *data, uint32_t length, int append
         ++changes;
     irq_restore(flags);
     return result;
+}
+
+int fs_write_at(struct fs_node *file, uint32_t at, const char *data, uint32_t length)
+{
+    uint32_t flags = irq_save();
+    int result = write_at_unlocked(file, at, data, length, 0);
+    if (result == FS_OK)
+        ++changes;
+    irq_restore(flags);
+    return result;
+}
+
+uint32_t fs_read_at(const struct fs_node *file, uint32_t at, char *out, uint32_t length)
+{
+    uint32_t flags = irq_save();
+    uint32_t n = at < file->size ? file->size - at : 0;
+    if (n > length)
+        n = length;
+    memcpy(out, file->data + at, n);
+    irq_restore(flags);
+    return n;
 }
 
 uint32_t fs_change_count(void)

@@ -36,13 +36,16 @@ try {
     }
 
     # The kernel embeds each program with .incbin, listed in a table that
-    # src/process.c reads.
+    # src/process.c reads, with the first //! line of its source as its help.
     $root = (Get-Location).Path -replace '\\', '/'
     $asm = @('.section .rodata', '.balign 4', '.global builtin_programs, builtin_program_count',
         "builtin_program_count: .long $($programs.Count)", 'builtin_programs:')
-    for ($i = 0; $i -lt $programs.Count; $i++) { $asm += ".long name$i, data$i, end$i - data$i" }
+    for ($i = 0; $i -lt $programs.Count; $i++) { $asm += ".long name$i, data$i, end$i - data$i, help$i" }
     for ($i = 0; $i -lt $programs.Count; $i++) {
+        $doc = (Get-Content "user/$($programs[$i]).rs" | Where-Object { $_ -like '//!*' } | Select-Object -First 1)
+        $doc = "$doc".TrimStart('/', '!', ' ') -replace '\\', '\\' -replace '"', '\"'
         $asm += "name${i}: .asciz `"$($programs[$i])`""
+        $asm += "help${i}: .asciz `"$doc`""
         $asm += "data${i}: .incbin `"$root/build/user/$($programs[$i])`""
         $asm += "end${i}:"
     }
