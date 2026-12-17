@@ -11,16 +11,24 @@ enum {
     PROCESS_BAD_OUTPUT,
 };
 
-struct process_options {
-    const char *redirect; /* save the program's output to this file, or 0 */
-    int append;           /* >> instead of > */
-    int background;       /* & : don't wait; it becomes a numbered job */
-};
+struct pipe;
 
-/* Runs a program file (an ELF executable) in ring 3. In the foreground it
-   waits and returns the exit code; in the background it returns the job
-   number at once. Errors are the negative PROCESS_ values above. */
-int process_run(struct fs_node *cwd, int argc, char **argv, const struct process_options *options);
+/* A command line such as `a | b < in.txt` is one group: the shell adds
+   each program (they start paused), then starts the group in the
+   foreground or as a numbered job. */
+uint32_t process_group_new(void);
+/* 0 or a negative PROCESS_ error. `in`/`out`: pipes, or 0 for the
+   terminal. `redirect`: a file for > or >> (the output goes there). */
+int process_add(uint32_t group, struct fs_node *cwd, int argc, char **argv, struct pipe *in,
+                struct pipe *out, const char *redirect, int append);
+void process_group_cancel(uint32_t group); /* undo after an error */
+int process_group_start(uint32_t group, int background); /* job number if background */
+int process_group_wait(uint32_t group); /* waits in front; the last program's exit code */
+int process_group_interrupted(uint32_t group); /* stopped by Ctrl+C */
+
+/* Called by task_finish for every task that ends. */
+struct task;
+void process_task_ended(struct task *task);
 
 /* Finds a program by name: "x/y" as a path, otherwise /bin/<name>. */
 struct fs_node *process_find(struct fs_node *cwd, const char *name);

@@ -50,31 +50,140 @@ pub fn print_bytes(bytes: &[u8]) {
     syscall(WRITE, bytes.as_ptr() as u32, bytes.len() as u32, 0);
 }
 
-pub fn print_num(value: i64) {
-    let mut digits = [0u8; 20];
-    let mut i = digits.len();
+/// Writes `value` in decimal at the end of `space`; returns those bytes.
+fn decimal(value: i64, space: &mut [u8; 20]) -> &[u8] {
+    let mut i = space.len();
     let mut n = value.unsigned_abs();
     loop {
         i -= 1;
-        digits[i] = b'0' + (n % 10) as u8;
+        space[i] = b'0' + (n % 10) as u8;
         n /= 10;
         if n == 0 {
             break;
         }
     }
     if value < 0 {
-        print("-");
+        i -= 1;
+        space[i] = b'-';
     }
-    print_bytes(&digits[i..]);
+    &space[i..]
 }
 
-/// Reads a line typed by the user (shown as they type, Backspace works).
-/// Returns the text without the Enter.
-pub fn read_line(buffer: &mut [u8]) -> &str {
+pub fn print_num(value: i64) {
+    print_bytes(decimal(value, &mut [0; 20]));
+}
+
+/// Collects output and sends it in blocks: much faster than many small
+/// prints when the output goes into a pipe. Sent when full and at drop.
+pub struct Output {
+    buffer: [u8; 512],
+    length: usize,
+}
+
+impl Output {
+    pub fn new() -> Self {
+        Output { buffer: [0; 512], length: 0 }
+    }
+
+    pub fn str(&mut self, text: &str) {
+        self.bytes(text.as_bytes());
+    }
+
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        if self.length + bytes.len() > self.buffer.len() {
+            self.flush();
+        }
+        if bytes.len() > self.buffer.len() {
+            print_bytes(bytes);
+        } else {
+            self.buffer[self.length..self.length + bytes.len()].copy_from_slice(bytes);
+            self.length += bytes.len();
+        }
+    }
+
+    pub fn num(&mut self, value: i64) {
+        self.bytes(decimal(value, &mut [0; 20]));
+    }
+
+    pub fn line(&mut self, text: &str) {
+        self.str(text);
+        self.bytes(b"\n");
+    }
+
+    pub fn flush(&mut self) {
+        print_bytes(&self.buffer[..self.length]);
+        self.length = 0;
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// Reads one line of input without its newline: typed (shown as you type,
+/// Backspace works), piped in with |, or from a file with <. None at the
+/// end of the input; when typing, Ctrl+D on an empty line ends it.
+pub fn read_line(buffer: &mut [u8]) -> Option<&str> {
     let n = syscall(READ_LINE, buffer.as_mut_ptr() as u32, buffer.len() as u32, 0);
-    let n = if n < 0 { 0 } else { n as usize };
-    // The kernel only stores printable ASCII, which is valid UTF-8.
-    unsafe { core::str::from_utf8_unchecked(&buffer[..n]) }
+    if n < 0 {
+        return None;
+    }
+    // The kernel only passes printable ASCII and tabs, which is valid UTF-8.
+    Some(unsafe { core::str::from_utf8_unchecked(&buffer[..n as usize]) })
+}
+
+/// Reads every line of input into memory, for programs that need to see
+/// all of it (sort, tail). None if memory runs out.
+pub fn read_all_lines() -> Option<&'static mut [&'static str]> {
+    let mut line = [0u8; 512];
+    let mut text: *const u8 = core::ptr::null();
+    let mut size = 0;
+    // Each line goes right after the last one: alloc hands out memory in order.
+    while let Some(next) = read_line(&mut line) {
+        let block = alloc(next.len() + 1)?;
+        if text.is_null() {
+            text = block.as_ptr();
+        }
+        block[..next.len()].copy_from_slice(next.as_bytes());
+        block[next.len()] = b'\n';
+        size += next.len() + 1;
+    }
+    if size == 0 {
+        return Some(&mut []);
+    }
+    let all = unsafe { core::slice::from_raw_parts(text, size) };
+    let count = all.iter().filter(|&&b| b == b'\n').count();
+    let word = core::mem::size_of::<&str>();
+    let raw = alloc(count * word + 4)?;
+    let at = (raw.as_mut_ptr() as usize + 3) & !3; // a list needs 4-byte alignment
+    let list = unsafe { core::slice::from_raw_parts_mut(at as *mut &'static str, count) };
+    let mut start = 0;
+    let mut i = 0;
+    for (end, &b) in all.iter().enumerate() {
+        if b == b'\n' {
+            list[i] = unsafe { core::str::from_utf8_unchecked(&all[start..end]) };
+            i += 1;
+            start = end + 1;
+        }
+    }
+    Some(list)
+}
+
+/// Finds `-n 5`-style options: the number after `flag`, if given.
+pub fn option_num(args: &Args, flag: &str) -> Option<Option<i64>> {
+    for i in 1..args.len() {
+        if args.get(i) == flag {
+            return Some(parse_int(args.get(i + 1)));
+        }
+    }
+    None
+}
+
+/// True if `flag` (like "-v") is among the arguments.
+pub fn has_flag(args: &Args, flag: &str) -> bool {
+    (1..args.len()).any(|i| args.get(i) == flag)
 }
 
 /// Waits for one key press. Arrows and similar keys give codes 0x80 and up.

@@ -187,7 +187,8 @@ static void cmd_help(int argc, char **argv)
         }
         kprintf("\n");
     }
-    kprintf("\n'help <command>' explains one. 'command > file' saves output, >> appends.\n"
+    kprintf("\n'help <command>' explains one. 'command > file' saves output, >> appends,\n"
+            "< file feeds a file in, and a | b sends a's output into b.\n"
             "Keys: Up/Down history, Left/Right/Home/End edit, Tab completes, Ctrl+L clears.\n"
             "Programs run in their own protected memory; Ctrl+C stops one,\n"
             "'name &' runs one in the background (see jobs, fg, kill %%1).\n");
@@ -345,6 +346,10 @@ static struct fs_node *open_file(const char *command, const char *path)
 
 static void cmd_cat(int argc, char **argv)
 {
+    if (argc < 2 && shell_has_input) {
+        write_bytes(shell_input, shell_input_length);
+        return;
+    }
     if (argc < 2) {
         usage("cat");
         return;
@@ -470,28 +475,36 @@ static void cmd_tree(int argc, char **argv)
     kprintf("\n%u folders, %u files, %u bytes\n", dirs - 1, files, bytes);
 }
 
+static void count_text(const char *data, uint32_t size, const char *name)
+{
+    uint32_t lines = 0, words = 0;
+    int in_word = 0;
+    for (uint32_t j = 0; j < size; ++j) {
+        char c = data[j];
+        if (c == '\n')
+            ++lines;
+        int space = c == ' ' || c == '\n' || c == '\t';
+        if (!space && !in_word)
+            ++words;
+        in_word = !space;
+    }
+    kprintf("%6u lines %6u words %6u bytes%s%s\n", lines, words, size, *name ? "  " : "", name);
+}
+
 static void cmd_wc(int argc, char **argv)
 {
+    if (argc < 2 && shell_has_input) {
+        count_text(shell_input, shell_input_length, "");
+        return;
+    }
     if (argc < 2) {
         usage("wc");
         return;
     }
     for (int i = 1; i < argc; ++i) {
         struct fs_node *file = open_file("wc", argv[i]);
-        if (!file)
-            continue;
-        uint32_t lines = 0, words = 0;
-        int in_word = 0;
-        for (uint32_t j = 0; j < file->size; ++j) {
-            char c = file->data[j];
-            if (c == '\n')
-                ++lines;
-            int space = c == ' ' || c == '\n' || c == '\t';
-            if (!space && !in_word)
-                ++words;
-            in_word = !space;
-        }
-        kprintf("%6u lines %6u words %6u bytes  %s\n", lines, words, file->size, argv[i]);
+        if (file)
+            count_text(file->data, file->size, argv[i]);
     }
 }
 
@@ -774,14 +787,14 @@ const struct command shell_commands[] = {
     {"pwd", "Files", "pwd", "Print the current folder.", cmd_pwd},
     {"mkdir", "Files", "mkdir [-p] path...", "Create folders; -p also creates missing parents.", cmd_mkdir},
     {"touch", "Files", "touch file...", "Create empty files if they do not exist.", cmd_touch},
-    {"cat", "Files", "cat file...", "Print files.", cmd_cat},
+    {"cat", "Files", "cat [file...]", "Print files, or what is piped in: ls | cat.", cmd_cat},
     {"write", "Files", "write file text...", "Replace a file's contents with one line of text.", cmd_write},
     {"rm", "Files", "rm [-r] path...", "Delete files, or folders with -r.", cmd_rm},
     {"mv", "Files", "mv from to", "Move or rename a file or folder.", cmd_mv},
     {"cp", "Files", "cp from to", "Copy a file.", cmd_cp},
     {"vi", "Files", "vi [file]", "Edit a file. i inserts, Esc returns to commands, :wq saves and quits, :q! quits without saving.", cmd_vi},
     {"tree", "Files", "tree [path]", "Show a folder and everything inside it.", cmd_tree},
-    {"wc", "Files", "wc file...", "Count lines, words and bytes.", cmd_wc},
+    {"wc", "Files", "wc [file...]", "Count lines, words and bytes of files, or of what is piped in: primes 100 | wc.", cmd_wc},
     {"date", "Time", "date", "Show the date and time from the real-time clock.", cmd_date},
     {"uptime", "Time", "uptime", "Time since boot.", cmd_uptime},
     {"calc", "Time", "calc expression", "Integer arithmetic: + - * / % ( ), hex like 0xFF.", cmd_calc},

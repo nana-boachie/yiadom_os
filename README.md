@@ -65,11 +65,20 @@ clock, uptime, task count and free memory.
   for keyboard input pauses until you `fg` it. Programs can start other
   programs and wait for them (see `run`); if a parent ends first, its
   children become jobs of their own. Up to 7 programs run at once.
+- **Pipes**: `a | b | c` (up to 6 commands) streams one program's output
+  into the next through kernel pipes, 2 KiB each: a writer waits while the
+  pipe is full, a reader while it is empty. When a reader quits early
+  (`primes -l 9000000 | head -n 4`), the writer is stopped quietly. Built-ins
+  can be part of a line too: `ls /bin | grep r`, `primes -l 100 | wc`.
+  `< file` feeds a file to the first command. A whole line can run in the
+  background as one job (`primes -l 100 | sort -r &`), as long as it has only
+  programs. Typed input ends with Ctrl+D on an empty line.
 - **Output**: `kprintf` and `ksnprintf`; everything on screen is mirrored to
   the COM1 serial port.
 - **Shell**: a line editor (Left/Right, Home/End, Delete, Ctrl+A/E/U),
   Up/Down history, Tab completion for commands and file names, double
-  quotes, and `>` / `>>` to save any command's output to a file. Output
+  quotes, `>` / `>>` to save any command's output to a file, `<` to read
+  one, and `|` pipes. Output
   from background tasks never garbles the line you are typing.
 - **Files**: an in-memory filesystem (lost on reboot) with `/home`, `/etc`
   and `/tmp`. The shell starts in `/home`.
@@ -82,7 +91,7 @@ clock, uptime, task count and free memory.
 
 | Group | Commands |
 | --- | --- |
-| Files | `ls`, `cd`, `pwd`, `mkdir [-p]`, `touch`, `cat`, `vi`, `write`, `rm [-r]`, `mv`, `cp`, `tree`, `wc` |
+| Files | `ls`, `cd`, `pwd`, `mkdir [-p]`, `touch`, `cat`, `vi`, `write`, `rm [-r]`, `mv`, `cp`, `tree`, `wc` (`cat` and `wc` with no file read piped input) |
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
 | System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
 | Shell | `help [command]`, `clear`, `echo`, `history` |
@@ -99,6 +108,9 @@ calc (0xFF + 1) * 3
 primes 9000000 > big.txt &
 guess &
 fg 2
+primes -l 100 | tail -n 3
+ls /bin | grep -v r | upper
+sort < names.txt | uniq -c | sort -n -r | head -n 5 > top.txt
 ```
 
 To see the serial log in the terminal, run QEMU yourself with
@@ -129,9 +141,17 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | --- | --- |
 | `hello [args]` | Ring 3 works: prints its process ID and arguments |
 | `guess` | Reading typed input: a number-guessing game |
-| `primes [limit]` | A CPU-bound program; the timer still preempts it |
+| `primes [-l] [limit]` | A CPU-bound program; the timer still preempts it. `-l` lists every prime |
 | `crashme null\|kernel\|port\|halt\|divide\|stack\|pointer` | Each kind of fault stops only the program |
 | `run [-p] prog args , prog args ...` | Starting programs from a program (spawn and wait); `-p` runs them at the same time |
+| `grep [-v] [-i] [-c] text` | Lines containing `text`; `-v` the others, `-i` any case, `-c` just count |
+| `head [-n N]`, `tail [-n N]` | The first or last N lines (10 by default) |
+| `sort [-r] [-n]` | Lines in order; `-n` by number, `-r` reversed |
+| `uniq [-c]` | Drops repeated lines; `-c` counts them |
+| `upper` | Capital letters |
+
+The filters read what is piped in, a file sent with `<`, or what you type
+(end it with Ctrl+D).
 
 To add one, create `user/myprog.rs`:
 
@@ -150,9 +170,11 @@ fn main(args: Args) -> i32 {
 }
 ```
 
-`user/sys.rs` is the runtime: `print`, `print_num`, `read_line`, `get_key`,
-`sleep`, `time_ms`, `pid`, `alloc`, `read_file`, `write_file`,
-`append_file`, `spawn`, `wait`, `parse_int` and `exit`. It avoids `core::fmt` to keep
+`user/sys.rs` is the runtime: `print`, `print_num`, `Output` (buffered
+output, much faster into a pipe), `read_line` (None at the end of input),
+`read_all_lines`, `get_key`, `sleep`, `time_ms`, `pid`, `alloc`,
+`read_file`, `write_file`, `append_file`, `spawn`, `wait`, `parse_int`,
+`has_flag`, `option_num` and `exit`. It avoids `core::fmt` to keep
 programs to a few KiB.
 
 System calls (`int 0x80`; eax = number, ebx/ecx/edx = arguments, result in
@@ -161,9 +183,9 @@ eax, -1 on error):
 | eax | Call | Arguments |
 | --- | --- | --- |
 | 0 | exit | code |
-| 1 | write | buffer, length |
-| 2 | read_line | buffer, capacity; returns the length |
-| 3 | get_key | (blocks until a key) |
+| 1 | write | buffer, length; into the pipe if there is one |
+| 2 | read_line | buffer, capacity; returns the length, -1 at the end of input |
+| 3 | get_key | (blocks until a key; the next byte from a pipe) |
 | 4 | sleep | milliseconds |
 | 5 | time | milliseconds since boot |
 | 6 | getpid | |
@@ -174,7 +196,8 @@ eax, -1 on error):
 | 12 | wait | process id of a child; returns its exit code |
 
 Output saved with `>` is collected while the program runs and written to the
-file when it ends (programs it starts write to the same place).
+file when it ends (programs it starts write to the same place). Programs
+also share their pipes with the programs they start.
 
 Memory layout: the kernel's 1:1 map of RAM below 1 GiB and its heap at
 `0xD0000000` appear in every address space but only ring 0 may use them.
@@ -195,10 +218,11 @@ and a 32 KiB stack ending at `0xC0000000`.
 | `fs.c` | Filesystem tree, saving and loading it as one block |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c`, `calc.c` | Real-time clock, CPUID, expression parser |
-| `shell.c` | Line editor, completion, parsing, `>` redirection |
+| `shell.c` | Line editor, completion, parsing, `<` `>` and `\|` |
 | `commands.c` | Every shell command |
 | `vi.c` | The vi editor |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
+| `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
 | `user/*.rs` | The programs in `/bin` |
 | `kernel.c` | Boot sequence |
@@ -298,10 +322,11 @@ Experiments:
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
 filesystem saved to disk, the real-time clock, an interactive shell, vi,
-Rust programs running in ring 3 with system calls, and background jobs with
-programs that start other programs.
+Rust programs running in ring 3 with system calls, background jobs with
+programs that start other programs, and pipes.
 
 Next:
 
 1. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
-2. Pipes between programs (`primes 100 | wc`).
+2. Let programs list folders and work with files by handle (open, read,
+   close), so tools like `ls` and `cat` can be programs too.

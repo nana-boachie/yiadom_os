@@ -16,7 +16,10 @@ fn main(_: Args) -> i32 {
     let mut line = [0u8; 32];
     loop {
         print("Your guess: ");
-        let text = read_line(&mut line);
+        let text = match read_line(&mut line) {
+            Some(text) => text,
+            None => "q", // the input ran out
+        };
         if text.trim() == "q" {
             print("It was ");
             print_num(secret);

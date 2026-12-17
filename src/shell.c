@@ -6,6 +6,7 @@
 #include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
+#include "pipe.h"
 #include "process.h"
 #include "serial.h"
 
@@ -340,78 +341,104 @@ static void read_line(char *line)
     }
 }
 
-/* ---- parsing: quotes and redirection ---------------------------------- */
+/* ---- parsing: quotes, pipes and redirection ---------------------------- */
 
-struct parsed {
+enum { MAX_STAGES = 6 };
+
+struct stage {
     int argc;
     char *argv[ARG_MAX];
-    char *redirect; /* file name after > or >>, or 0 */
+    const struct command *command; /* a built-in, or 0 for a program */
+};
+
+struct parsed {
+    struct stage stages[MAX_STAGES]; /* a | b | c */
+    int count;
+    char *input;    /* file after <, or 0 */
+    char *redirect; /* file after > or >>, or 0 */
     int append;
     int background; /* ends with & */
 };
 
-/* Splits `line` into words in `storage`. Double quotes group words, a
-   backslash escapes the next character, an unquoted > or >> sends the
-   output to a file, and a final & runs a program in the background. */
+/* Splits `line` into commands joined by | and their words, in `storage`.
+   Double quotes group words, a backslash escapes the next character,
+   < file feeds the first command, > or >> file takes the last one's
+   output, and a final & runs the line in the background. */
 static const char *parse(const char *line, char *storage, struct parsed *p)
 {
-    p->argc = 0;
-    p->redirect = 0;
-    p->append = 0;
-    p->background = 0;
+    memset(p, 0, sizeof *p);
+    p->count = 1;
     char *out = storage;
-    int expect_file = 0;
+    char **expect = 0; /* the next word is the file for < or > */
 
     for (const char *c = line;;) {
+        struct stage *s = &p->stages[p->count - 1];
         while (*c == ' ')
             ++c;
         if (!*c)
             break;
         if (p->background)
             return "& must come at the end";
+        if (expect && (*c == '&' || *c == '|' || *c == '<' || *c == '>'))
+            return "missing file name after < or >";
         if (*c == '&') {
             p->background = 1;
             ++c;
-            continue;
-        }
-        if (*c == '>') {
-            if (p->redirect || expect_file)
+        } else if (*c == '|') {
+            if (!s->argc)
+                return "missing command before |";
+            if (p->redirect)
+                return "> goes after the last command";
+            if (p->count == MAX_STAGES)
+                return "too many | (at most 6 commands)";
+            ++p->count;
+            ++c;
+        } else if (*c == '<') {
+            if (p->count > 1)
+                return "< goes with the first command";
+            if (p->input)
+                return "only one < is allowed";
+            expect = &p->input;
+            ++c;
+        } else if (*c == '>') {
+            if (p->redirect)
                 return "only one > or >> is allowed";
             p->append = c[1] == '>';
             c += p->append ? 2 : 1;
-            expect_file = 1;
-            continue;
-        }
-        char *word = out;
-        int quoted = 0;
-        while (*c && (quoted || (*c != ' ' && *c != '>' && *c != '&'))) {
-            if (*c == '"') {
-                quoted = !quoted;
-            } else if (*c == '\\' && c[1]) {
-                *out++ = *++c;
-            } else {
-                *out++ = *c;
-            }
-            ++c;
-        }
-        if (quoted)
-            return "missing closing quote";
-        *out++ = 0;
-        if (expect_file) {
-            p->redirect = word;
-            expect_file = 0;
-        } else if (p->argc < ARG_MAX) {
-            p->argv[p->argc++] = word;
+            expect = &p->redirect;
         } else {
-            return "too many arguments";
+            char *word = out;
+            int quoted = 0;
+            while (*c && (quoted || !strchr(" <>&|", *c))) {
+                if (*c == '"')
+                    quoted = !quoted;
+                else if (*c == '\\' && c[1])
+                    *out++ = *++c;
+                else
+                    *out++ = *c;
+                ++c;
+            }
+            if (quoted)
+                return "missing closing quote";
+            *out++ = 0;
+            if (expect) {
+                *expect = word;
+                expect = 0;
+            } else if (s->argc < ARG_MAX) {
+                s->argv[s->argc++] = word;
+            } else {
+                return "too many arguments";
+            }
         }
     }
-    if (expect_file)
-        return "missing file name after >";
+    if (expect)
+        return "missing file name after < or >";
+    if (p->count > 1 && !p->stages[p->count - 1].argc)
+        return "missing command after |";
     return 0;
 }
 
-/* ---- output capture for > and >> -------------------------------------- */
+/* ---- output capture for built-ins in pipes and > ------------------------ */
 
 struct capture {
     char *data;
@@ -440,35 +467,190 @@ static void capture_char(char c, void *context)
     cap->data[cap->length++] = c;
 }
 
-static void save_output(const struct parsed *p, struct capture *cap)
+static void save_output(const char *name, int append, const struct capture *cap)
 {
-    struct fs_node *file = fs_lookup(shell_cwd, p->redirect);
+    struct fs_node *file = fs_lookup(shell_cwd, name);
     int result = FS_OK;
     if (!file)
-        result = fs_create(shell_cwd, p->redirect, 0, &file);
+        result = fs_create(shell_cwd, name, 0, &file);
     if (result == FS_OK)
-        result = fs_write(file, cap->data, cap->length, p->append);
+        result = file->is_dir ? FS_IS_DIR : fs_write(file, cap->data, cap->length, append);
     if (cap->failed)
         result = FS_NO_MEMORY;
     if (result != FS_OK)
-        kprintf("%s: %s\n", p->redirect, fs_error(result));
+        kprintf("%s: %s\n", name, fs_error(result));
 }
 
-/* ---- running commands ------------------------------------------------- */
+/* ---- running command lines -------------------------------------------- */
 
-/* Anything that is not a built-in command runs as a program from /bin. */
-static void run_program(struct parsed *p)
+const char *shell_input;
+uint32_t shell_input_length;
+int shell_has_input;
+
+static void start_error(int code, const char *name, const char *redirect)
 {
-    struct process_options options = {p->redirect, p->append, p->background};
-    int code = process_run(shell_cwd, p->argc, p->argv, &options);
     if (code == PROCESS_BAD_FILE)
-        kprintf("%s: not a Yiadom program (expected a 32-bit ELF executable)\n", p->argv[0]);
+        kprintf("%s: not a Yiadom program (expected a 32-bit ELF executable)\n", name);
     else if (code == PROCESS_NO_MEMORY)
-        kprintf("%s: not enough memory to start\n", p->argv[0]);
+        kprintf("%s: not enough memory to start\n", name);
     else if (code == PROCESS_TOO_MANY)
-        kprintf("%s: too many programs running (see 'jobs')\n", p->argv[0]);
+        kprintf("%s: too many programs running (see 'jobs')\n", name);
     else if (code == PROCESS_BAD_OUTPUT)
-        kprintf("%s: cannot write to that file\n", p->redirect);
+        kprintf("%s: cannot write to that file\n", redirect);
+    else
+        kprintf("%s: command not found (type 'help')\n", name);
+}
+
+/* The shell's own ends of the pipes: it feeds programs from built-ins and
+   collects their output for built-ins. pipes[i] joins stage i to i+1. */
+struct ends {
+    struct pipe *pipes[MAX_STAGES];
+    uint8_t reading[MAX_STAGES], writing[MAX_STAGES];
+};
+
+static void let_go(struct ends *e, int i, int writer)
+{
+    uint8_t *held = writer ? &e->writing[i] : &e->reading[i];
+    if (*held) {
+        *held = 0;
+        pipe_close(e->pipes[i], writer);
+    }
+}
+
+static void let_go_all(struct ends *e)
+{
+    for (int i = 0; i < MAX_STAGES; ++i) {
+        let_go(e, i, 0);
+        let_go(e, i, 1);
+    }
+}
+
+/* Reads a pipe to its end. */
+static void drain(struct pipe *pipe, struct capture *cap)
+{
+    char chunk[128];
+    int32_t n;
+    while ((n = pipe_read(pipe, chunk, sizeof chunk)) > 0)
+        for (int32_t i = 0; i < n; ++i)
+            capture_char(chunk[i], cap);
+    if (pipe_failed(pipe))
+        cap->failed = 1;
+}
+
+static void run_parsed(struct parsed *p, const struct fs_node *input)
+{
+    int last = p->count - 1, programs = 0;
+    for (int i = 0; i < p->count; ++i)
+        programs += !p->stages[i].command;
+    uint32_t group = programs ? process_group_new() : 0;
+
+    /* Pipes wherever a program is on either side. The shell holds both
+       ends of each while the programs are added, so none closes early. */
+    struct ends e;
+    memset(&e, 0, sizeof e);
+    struct pipe *first = 0; /* < file for a program */
+    int ok = 1;
+    for (int i = 0; i < last && ok; ++i) {
+        if (p->stages[i].command && p->stages[i + 1].command)
+            continue;
+        /* A pipe into the shell must never fill: the shell reads it last. */
+        e.pipes[i] = pipe_new(p->stages[i + 1].command ? 0 : PIPE_SIZE);
+        ok = e.pipes[i] != 0;
+        if (ok) {
+            pipe_open(e.pipes[i], 0);
+            pipe_open(e.pipes[i], 1);
+            e.reading[i] = e.writing[i] = 1;
+        }
+    }
+    if (ok && input && !p->stages[0].command) {
+        first = pipe_from(input->data, input->size);
+        ok = first != 0;
+        if (ok)
+            pipe_open(first, 0);
+    }
+    if (!ok)
+        kprintf("not enough memory for the pipes\n");
+
+    for (int i = 0; i < p->count && ok; ++i) {
+        struct stage *s = &p->stages[i];
+        if (s->command)
+            continue;
+        int code = process_add(group, shell_cwd, s->argc, s->argv, i ? e.pipes[i - 1] : first,
+                               i < last ? e.pipes[i] : 0, i == last ? p->redirect : 0, p->append);
+        if (code) {
+            start_error(code, s->argv[0], p->redirect);
+            ok = 0;
+        }
+    }
+    if (!ok) {
+        if (group)
+            process_group_cancel(group);
+        let_go_all(&e);
+        pipe_close(first, 0);
+        return;
+    }
+
+    /* Keep only the ends a built-in uses: reading what a program sends
+       it, writing what it sends a program. */
+    pipe_close(first, 0);
+    for (int i = 0; i < last; ++i) {
+        if (!p->stages[i + 1].command)
+            let_go(&e, i, 0);
+        if (!p->stages[i].command)
+            let_go(&e, i, 1);
+    }
+    if (group)
+        process_group_start(group, p->background);
+    if (p->background)
+        return;
+
+    struct capture in = {0, 0, 0, 0}, out = {0, 0, 0, 0};
+    for (int i = 0; i < p->count; ++i) {
+        struct stage *s = &p->stages[i];
+        if (!s->command)
+            continue;
+        if (group && process_group_interrupted(group))
+            break;
+        /* Its input: the < file, a program's output, or the built-in before. */
+        kfree(in.data);
+        memset(&in, 0, sizeof in);
+        if (i && !p->stages[i - 1].command) {
+            drain(e.pipes[i - 1], &in);
+            let_go(&e, i - 1, 0);
+            if (group && process_group_interrupted(group))
+                break;
+        } else if (i) {
+            in = out;
+            memset(&out, 0, sizeof out);
+        }
+        shell_has_input = i || input;
+        shell_input = i ? in.data : input ? input->data : 0;
+        shell_input_length = i ? in.length : input ? input->size : 0;
+        if (in.failed)
+            kprintf("%s: input too large, some was lost\n", s->argv[0]);
+
+        if (i == last && !p->redirect) {
+            s->command->run(s->argc, s->argv);
+        } else {
+            console_capture(capture_char, &out);
+            s->command->run(s->argc, s->argv);
+            console_capture(0, 0);
+        }
+        shell_has_input = 0;
+        if (i == last && p->redirect)
+            save_output(p->redirect, p->append, &out);
+        if (i < last && !p->stages[i + 1].command) {
+            pipe_write(e.pipes[i], out.data, out.length);
+            let_go(&e, i, 1);
+            kfree(out.data);
+            memset(&out, 0, sizeof out);
+        }
+    }
+    kfree(in.data);
+    kfree(out.data);
+    let_go_all(&e); /* after Ctrl+C: the ends nobody got to */
+    if (group)
+        process_group_wait(group);
 }
 
 static void run_line(const char *line)
@@ -480,38 +662,40 @@ static void run_line(const char *line)
         kprintf("%s\n", error);
         return;
     }
-    if (!p.argc)
+    if (!p.stages[0].argc) {
+        if (p.input || p.redirect || p.background)
+            kprintf("missing command\n");
         return;
+    }
 
-    const struct command *command = 0;
-    for (unsigned i = 0; i < shell_command_count; ++i)
-        if (!strcmp(p.argv[0], shell_commands[i].name))
-            command = &shell_commands[i];
-    if (!command) {
-        if (process_find(shell_cwd, p.argv[0]))
-            run_program(&p);
+    int builtins = 0;
+    for (int i = 0; i < p.count; ++i) {
+        struct stage *s = &p.stages[i];
+        for (unsigned j = 0; j < shell_command_count; ++j)
+            if (!strcmp(s->argv[0], shell_commands[j].name))
+                s->command = &shell_commands[j];
+        if (!s->command && !process_find(shell_cwd, s->argv[0])) {
+            kprintf("%s: command not found (type 'help')\n", s->argv[0]);
+            return;
+        }
+        builtins += s->command != 0;
+    }
+    if (p.background && builtins) {
+        if (p.count == 1)
+            kprintf("%s: only programs can run in the background\n", p.stages[0].argv[0]);
         else
-            kprintf("%s: command not found (type 'help')\n", p.argv[0]);
+            kprintf("built-in commands can't be part of a background line\n");
         return;
     }
-    if (p.background) {
-        kprintf("%s: only programs can run in the background\n", p.argv[0]);
-        return;
+    const struct fs_node *input = 0;
+    if (p.input) {
+        input = fs_lookup(shell_cwd, p.input);
+        if (!input || input->is_dir) {
+            kprintf("%s: %s\n", p.input, fs_error(input ? FS_IS_DIR : FS_NOT_FOUND));
+            return;
+        }
     }
-
-    if (!p.redirect) {
-        command->run(p.argc, p.argv);
-        return;
-    }
-    struct capture cap;
-    cap.data = 0;
-    cap.length = cap.capacity = 0;
-    cap.failed = 0;
-    console_capture(capture_char, &cap);
-    command->run(p.argc, p.argv);
-    console_capture(0, 0);
-    save_output(&p, &cap);
-    kfree(cap.data);
+    run_parsed(&p, input);
 }
 
 void shell_run(void)
