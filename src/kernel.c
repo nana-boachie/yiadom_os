@@ -7,6 +7,7 @@
 #include "kprintf.h"
 #include "kstring.h"
 #include "multiboot.h"
+#include "mouse.h"
 #include "paging.h"
 #include "pic.h"
 #include "pmm.h"
@@ -108,8 +109,13 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     ok("Scheduler, idle task and autosave");
     timer_init();
     keyboard_init();
+    int mouse = mouse_init(); /* before interrupts: it talks to the controller */
     __asm__ volatile ("sti");
     ok("Timer (100 Hz) and keyboard interrupts");
+    if (mouse) {
+        mouse_on_event(keyboard_wake);
+        ok("PS/2 mouse");
+    }
 
     if (loader[0])
         kprintf("  Booted by %s.\n", loader);

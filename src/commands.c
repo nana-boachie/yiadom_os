@@ -6,7 +6,9 @@
 #include "heap.h"
 #include "io.h"
 #include "kprintf.h"
+#include "keyboard.h"
 #include "kstring.h"
+#include "mouse.h"
 #include "pmm.h"
 #include "process.h"
 #include "rtc.h"
@@ -397,6 +399,58 @@ static void cmd_fg(int argc, char **argv)
         fail("fg", argc > 1 ? argv[1] : 0, "no such job (see 'jobs')");
 }
 
+/* A mouse tester: the pointer is a highlighted cell; the left button
+   paints, the right one erases, any key leaves. */
+static int mouse_moved(void)
+{
+    static uint32_t seen;
+    struct mouse_state m;
+    mouse_get(&m);
+    if (m.events == seen)
+        return 0;
+    seen = m.events;
+    return 1;
+}
+
+static void cmd_mouse(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (!mouse_present()) {
+        kprintf("No PS/2 mouse found.\n");
+        return;
+    }
+    static char canvas[24][80];
+    memset(canvas, ' ', sizeof canvas);
+    console_clear();
+    unsigned old_row = 1, old_column = 0;
+    for (;;) {
+        struct mouse_state m;
+        mouse_get(&m);
+        unsigned column = (unsigned)m.x / 8, row = (unsigned)m.y / 16;
+        if (row < 1)
+            row = 1; /* row 0 is the status bar */
+        if (m.buttons & MOUSE_LEFT)
+            canvas[row - 1][column] = '#';
+        if (m.buttons & MOUSE_RIGHT)
+            canvas[row - 1][column] = ' ';
+        char cell[2] = {canvas[old_row - 1][old_column], 0};
+        console_put(old_row, old_column, cell, 0x0E);
+        cell[0] = canvas[row - 1][column];
+        console_put(row, column, cell, 0x70);
+        old_row = row;
+        old_column = column;
+        char info[80];
+        ksnprintf(info, sizeof info, " Mouse  x %3d  y %3d  %s %s %s  | left paints, right erases, a key quits ",
+                  m.x, m.y, m.buttons & MOUSE_LEFT ? "L" : "-", m.buttons & MOUSE_MIDDLE ? "M" : "-",
+                  m.buttons & MOUSE_RIGHT ? "R" : "-");
+        console_put(24, 0, info, 0x1F);
+        console_place_cursor(24, 79);
+        if (keyboard_getkey_or(mouse_moved) >= 0)
+            break;
+    }
+    console_clear();
+}
+
 static void cmd_color(int argc, char **argv)
 {
     uint32_t value;
@@ -532,6 +586,7 @@ const struct command shell_commands[] = {
     {"kill", "System", "kill id | kill %job", "Stop a task, or a background job by its number.", cmd_kill},
     {"jobs", "Programs", "jobs", "List programs running in the background (start one with: name &).", cmd_jobs},
     {"fg", "Programs", "fg [job]", "Bring a background program (the newest if no number) to the front, e.g. so it can read the keyboard.", cmd_fg},
+    {"mouse", "System", "mouse", "Try the mouse: a highlighted cell follows it; left button paints, right erases.", cmd_mouse},
     {"color", "System", "color 0xBF", "Set text color: B = background, F = foreground (0-F).", cmd_color},
     {"heaptest", "System", "heaptest", "Stress-test the kernel heap.", cmd_heaptest},
     {"crash", "System", "crash [null]", "Trigger a CPU exception to see the panic screen.", cmd_crash},

@@ -102,6 +102,9 @@ clock, uptime, task count and free memory.
   quotes, `>` / `>>` to save any command's output to a file, `<` to read
   one, and `|` pipes. Output
   from background tasks never garbles the line you are typing.
+- **Mouse**: a PS/2 mouse driver (IRQ 12). `mouse` tries it out: a
+  highlighted cell follows the pointer, the left button paints and the right
+  one erases. Programs read it with the mouse system call (see `clicks`).
 - **Scripts**: `sh file [args]` runs a file of commands as if typed: `#`
   comment lines, `$1`..`$9` for its arguments (`$0` the script), `$?` for
   the last status, `exit [n]` to leave early; Ctrl+C stops it. `set name
@@ -122,7 +125,7 @@ clock, uptime, task count and free memory.
 | --- | --- |
 | Files | `cd`, `pwd`, `vi` (the other file commands are programs, below) |
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
-| System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
+| System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `mouse`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
 | Shell | `help [command]` (programs too), `clear`, `history`, `sh file [args]`, `set [name [value]]`, `exit [status]` |
 | Programs | `jobs`, `fg [job]`, `kill %job`, plus every program in `/bin` |
 
@@ -184,6 +187,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `echo text...` | Prints its arguments |
 | `cal [month year]` | A calendar from the real-time clock, today highlighted |
 | `find [folder] [text]` | Every path below a folder whose name contains `text` |
+| `clicks [n]` | Waits for mouse clicks and says where they were |
 
 Each program's first `//!` line is its help: `help ls` shows it.
 
@@ -214,7 +218,7 @@ pipe), `read_line` (None at the end of input), `read_input`,
 `File` (`open` with `READ_ONLY`, `WRITE_ONLY`, `CREATE`, `TRUNCATE`,
 `APPEND`; `read`, `write`, `seek`, `next_entry` for folders; closed when
 dropped), `stat`, `make_dir`, `remove`, `rename`, `error_text`, `fail`,
-`set_color`, `date`, `change_dir`, `current_dir`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
+`set_color`, `date`, `change_dir`, `current_dir`, `mouse`, `mouse_wait`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
 `parse_int`, `has_flag`, `option_num`, `join_path`, `base_name` and `exit`. It avoids `core::fmt` to keep
 programs to a few KiB.
 
@@ -247,6 +251,7 @@ eax, -1 on error):
 | 24 | date | buffer for year, month, day, hour, minute, second, weekday |
 | 25 | change_dir | path: the program's own folder (programs it starts begin there) |
 | 26 | current_dir | buffer, capacity; returns the path's length |
+| 27 | mouse | last events count, wait (1 = until it changes), buffer for x, y, buttons, events |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -268,7 +273,7 @@ and a 32 KiB stack ending at `0xC0000000`.
 | `boot.S`, `linker.ld` | Multiboot entry, boot stack, memory layout |
 | `boot/grub.cfg` (top folder) | The GRUB menu |
 | `gdt.c`, `idt.c`, `isr.S` | Segments, interrupt table, entry stubs, panics |
-| `pic.c`, `timer.c`, `keyboard.c` | Interrupt controller and drivers |
+| `pic.c`, `timer.c`, `keyboard.c`, `mouse.c` | Interrupt controller and drivers |
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
 | `console.c`, `serial.c`, `kprintf.c` | Text output |
@@ -383,11 +388,10 @@ filesystem saved to disk, the real-time clock, an interactive shell, vi,
 Rust programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
-date and folder calls for programs.
+date and folder calls for programs, and a PS/2 mouse.
 
 Next:
 
-1. A PS/2 mouse driver, the last piece before a graphical interface.
-2. Graphics mode and windows.
-3. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. Graphics mode and windows.
+2. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick).

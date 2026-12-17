@@ -9,6 +9,7 @@
 #include "kstring.h"
 #include "paging.h"
 #include "pipe.h"
+#include "mouse.h"
 #include "pmm.h"
 #include "rtc.h"
 #include "task.h"
@@ -28,7 +29,7 @@ enum {
     SYS_GETPID, SYS_SBRK, SYS_READ_FILE, SYS_WRITE_FILE, SYS_APPEND_FILE,
     SYS_SPAWN, SYS_WAIT, SYS_OPEN, SYS_CLOSE, SYS_READ, SYS_WRITE_TO, SYS_SEEK, SYS_STAT,
     SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR, SYS_DATE, SYS_CHANGE_DIR,
-    SYS_CURRENT_DIR,
+    SYS_CURRENT_DIR, SYS_MOUSE,
 };
 
 /* An open file or folder. Folders are read one entry at a time. */
@@ -1172,6 +1173,19 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
             result = (int32_t)strlen(me->cwd);
         }
         break;
+    case SYS_MOUSE: { /* state; with b = 1, first waits until it changes from a */
+        if (!mouse_present() || !user_range(c, sizeof(struct mouse_state)))
+            break;
+        struct mouse_state m;
+        mouse_get(&m);
+        while (b && m.events == a) {
+            task_sleep(10);
+            mouse_get(&m);
+        }
+        memcpy((void *)c, &m, sizeof m);
+        result = 0;
+        break;
+    }
     case SYS_COLOR: /* only when writing to the screen */
         if (!me->pipe_out && !output_owner(me) && !(console_capturing() && me->group >= capture_from))
             console_set_color((uint8_t)a);

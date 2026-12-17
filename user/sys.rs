@@ -40,6 +40,7 @@ const COLOR: u32 = 23;
 const DATE: u32 = 24;
 const CHANGE_DIR: u32 = 25;
 const CURRENT_DIR: u32 = 26;
+const MOUSE: u32 = 27;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -490,6 +491,29 @@ pub fn current_dir(space: &mut [u8; 256]) -> &str {
     let n = syscall(CURRENT_DIR, space.as_mut_ptr() as u32, space.len() as u32, 0);
     let n = (n.max(0) as usize).min(space.len() - 1);
     unsafe { core::str::from_utf8_unchecked(&space[..n]) }
+}
+
+/// The mouse: position (0-639, 0-399 on the text screen), buttons (1 left,
+/// 2 right, 4 middle) and a count that changes with every movement.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct Mouse {
+    pub x: i32,
+    pub y: i32,
+    pub buttons: u32,
+    pub events: u32,
+}
+
+/// The mouse now, or None without one.
+pub fn mouse() -> Option<Mouse> {
+    let mut m = Mouse::default();
+    (syscall(MOUSE, 0, 0, &mut m as *mut Mouse as u32) == 0).then_some(m)
+}
+
+/// Waits until the mouse differs from `last` (by its events count).
+pub fn mouse_wait(last: &Mouse) -> Option<Mouse> {
+    let mut m = Mouse::default();
+    (syscall(MOUSE, last.events, 1, &mut m as *mut Mouse as u32) == 0).then_some(m)
 }
 
 /// Parses an optionally negative decimal number.

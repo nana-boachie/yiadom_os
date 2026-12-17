@@ -54,6 +54,8 @@ static uint8_t extended_key(uint8_t code)
 
 static struct interrupt_frame *on_key(struct interrupt_frame *frame)
 {
+    if (inb(STATUS_PORT) & 0x20)
+        return frame; /* a mouse byte: IRQ 12 reads it */
     uint8_t code = inb(DATA_PORT);
 
     if (code == EXTENDED) {
@@ -101,6 +103,15 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
         return scheduler_wake(frame);
     }
     return frame;
+}
+
+int keyboard_wake(void)
+{
+    if (!waiter)
+        return 0;
+    task_unblock(waiter);
+    waiter = 0;
+    return 1;
 }
 
 void keyboard_forget(struct task *task)

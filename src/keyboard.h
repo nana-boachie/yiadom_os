@@ -14,6 +14,9 @@ int keyboard_getkey(void);
 /* The same, but returns -1 without a key once stop() says so. Whoever
    makes stop() true must task_unblock the waiting task. */
 int keyboard_getkey_or(int (*stop)(void));
+/* Wakes the task waiting for a key, so it can check its stop function
+   (the mouse does this). 1 if a task was waiting. */
+int keyboard_wake(void);
 /* Stop waking `task`, which is ending. */
 struct task;
 void keyboard_forget(struct task *task);
