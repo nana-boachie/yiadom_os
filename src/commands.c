@@ -9,6 +9,7 @@
 #include "kstring.h"
 #include "pmm.h"
 #include "rtc.h"
+#include "store.h"
 #include "task.h"
 #include "timer.h"
 #include "vi.h"
@@ -660,9 +661,50 @@ static void cmd_crash(int argc, char **argv)
     }
 }
 
+static void save_before_power_off(void)
+{
+    if (store_available() && !store_sync())
+        fail("disk", 0, "could not save files before stopping");
+}
+
+static void cmd_sync(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (!store_available()) {
+        fail("sync", 0, "no disk attached; files are kept in memory only");
+        return;
+    }
+    if (store_sync())
+        kprintf("All files saved to disk.\n");
+    else
+        fail("sync", 0, "write failed");
+}
+
+static void cmd_df(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    uint32_t files = 0, dirs = 0, bytes = 0;
+    fs_usage(fs_root(), &files, &dirs, &bytes);
+    if (!store_available()) {
+        kprintf("No disk attached. In memory: %u files, %u bytes.\n", files, bytes);
+        return;
+    }
+    struct store_info info;
+    store_get_info(&info);
+    uint32_t used_percent = info.slot_bytes ? info.saved_bytes * 100 / info.slot_bytes : 0;
+    kprintf("Disk      %u KiB, room for %u KiB of files (two copies kept)\n",
+            info.disk_bytes / 1024, info.slot_bytes / 1024);
+    --dirs; /* don't count / itself */
+    kprintf("Saved     %u bytes (%u%% full), save #%u, %u s ago\n", info.saved_bytes,
+            used_percent, info.generation, info.saved_ms_ago / 1000);
+    kprintf("Files     %u files in %u folders, %u bytes of content\n", files, dirs, bytes);
+    kprintf("Status    %s\n", info.pending ? "changes waiting to be saved" : "everything saved");
+}
+
 static void cmd_reboot(int argc, char **argv)
 {
     (void)argc; (void)argv;
+    save_before_power_off();
     kprintf("Rebooting...\n");
     __asm__ volatile("cli");
     while (inb(0x64) & 2) {
@@ -675,6 +717,7 @@ static void cmd_reboot(int argc, char **argv)
 static void cmd_shutdown(int argc, char **argv)
 {
     (void)argc; (void)argv;
+    save_before_power_off();
     kprintf("Shutting down...\n");
     __asm__ volatile("cli");
     outw(0x604, 0x2000);  /* QEMU ACPI power off */
@@ -713,6 +756,8 @@ const struct command shell_commands[] = {
     {"color", "System", "color 0xBF", "Set text color: B = background, F = foreground (0-F).", cmd_color},
     {"heaptest", "System", "heaptest", "Stress-test the kernel heap.", cmd_heaptest},
     {"crash", "System", "crash [null]", "Trigger a CPU exception to see the panic screen.", cmd_crash},
+    {"sync", "System", "sync", "Save all files to disk now (this also happens automatically).", cmd_sync},
+    {"df", "System", "df", "Show disk size and how much is saved.", cmd_df},
     {"reboot", "System", "reboot", "Restart the machine.", cmd_reboot},
     {"shutdown", "System", "shutdown", "Power off (QEMU).", cmd_shutdown},
     {"help", "Shell", "help [command]", "List commands or explain one.", cmd_help},

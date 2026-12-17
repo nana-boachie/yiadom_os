@@ -13,8 +13,14 @@ Requirements: PowerShell, Zig, and QEMU for x86.
 ```
 
 This builds `build/yiadom.elf` and boots it in QEMU. To compile without running,
-use `.\build.ps1`. QEMU loads the Multiboot ELF directly; it is not yet a disk
-image. Close QEMU to stop.
+use `.\build.ps1`. QEMU loads the Multiboot ELF directly. Close QEMU to stop.
+
+Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
+it to start over with a fresh disk.
+
+The default build is optimised for size: the kernel is about 40 KiB and uses
+about 64 KiB of memory once loaded. `.\build.ps1 -Debug` builds without
+optimisation and keeps symbols, which is easier to step through in a debugger.
 
 ## What it does now
 
@@ -34,6 +40,11 @@ clock, uptime, task count and free memory.
   slices, plus `task_yield`, `task_sleep`, blocking and `task_exit`. The
   keyboard blocks the shell until a key arrives, so an idle system halts the
   CPU instead of spinning.
+- **Disk**: a polling ATA (IDE) driver. The whole file tree is saved to the
+  disk image about a second after any change, and loaded at boot. The disk
+  holds two copies; each save goes to the older one and only then becomes
+  current, so a save cut off halfway (or a damaged copy, caught by checksum)
+  falls back to the previous save. `sync` saves at once and `df` shows usage.
 - **Output**: `kprintf` and `ksnprintf`; everything on screen is mirrored to
   the COM1 serial port.
 - **Shell**: a line editor (Left/Right, Home/End, Delete, Ctrl+A/E/U),
@@ -73,6 +84,12 @@ To see the serial log in the terminal, run QEMU yourself with
 & 'C:\Program Files\qemu\qemu-system-i386.exe' -m 32M -serial stdio -kernel build\yiadom.elf
 ```
 
+Size notes: the release build uses `-Os`, puts each function in its own
+section so `--gc-sections` drops unused code, discards unwind tables and
+symbols, and packs sections without page padding (`-n` and `linker.ld`). The
+page allocator's bitmap is placed after the kernel and sized to the RAM
+present (1 KiB for 32 MiB) instead of a fixed 96 KiB array.
+
 Build note: `build.ps1` passes `-mcpu=i686`. Without it the compiler may copy
 64-bit values through SSE registers even with `-mno-sse`, and the kernel never
 enables SSE, so those instructions fault as "Invalid opcode".
@@ -88,7 +105,8 @@ enables SSE, so those instructions fault as "Invalid opcode".
 | `task.c` | Tasks and the scheduler |
 | `console.c`, `serial.c`, `kprintf.c` | Text output |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
-| `fs.c` | In-memory filesystem |
+| `fs.c` | Filesystem tree, saving and loading it as one block |
+| `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c`, `calc.c` | Real-time clock, CPUID, expression parser |
 | `shell.c` | Line editor, completion, parsing, `>` redirection |
 | `commands.c` | Every shell command |
@@ -189,11 +207,11 @@ Experiments:
 
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
-filesystem, the real-time clock, an interactive shell, and vi.
+filesystem saved to disk, the real-time clock, an interactive shell, and vi.
 
 Next:
 
 1. User processes: separate page directories, ring 3, a TSS, and system calls
    through `int 0x80`.
-2. Save files to a disk image, then load programs from it.
+2. Load programs from the disk.
 3. Boot from a disk image with GRUB instead of QEMU's `-kernel`.

@@ -20,6 +20,13 @@ static inline uint8_t inb(uint16_t port)
     return value;
 }
 
+static inline uint16_t inw(uint16_t port)
+{
+    uint16_t value;
+    __asm__ volatile("inw %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
 /* A write to an unused port gives slow devices like the PIC time to settle. */
 static inline void io_wait(void)
 {

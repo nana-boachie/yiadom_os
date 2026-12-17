@@ -2,13 +2,15 @@ ENTRY(_start)
 
 SECTIONS
 {
-    /* Keep the Multiboot header early in the ELF file, aligned to 4 bytes. */
+    /* Sections are packed back to back to keep the image small. The
+       Multiboot header must sit in the first 8 KiB of the file. */
     . = 1M;
     kernel_start = .;
     .multiboot : { KEEP(*(.multiboot)) }
-    .text ALIGN(4K) : { *(.text .text.*) }
-    .rodata ALIGN(4K) : { *(.rodata .rodata.*) }
-    .data ALIGN(4K) : { *(.data .data.*) }
-    .bss ALIGN(4K) : { *(COMMON) *(.bss .bss.*) }
+    .text : { *(.text .text.*) }
+    .rodata : { *(.rodata .rodata.*) }
+    .data : { *(.data .data.*) }
+    .bss : { *(COMMON) *(.bss .bss.*) }
     kernel_end = .;
+    /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame .eh_frame_hdr) }
 }

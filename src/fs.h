@@ -35,6 +35,13 @@ int fs_move(struct fs_node *cwd, const char *from, const char *to);
 int fs_copy(struct fs_node *cwd, const char *from, const char *to);
 int fs_write(struct fs_node *file, const char *data, uint32_t length, int append);
 void fs_path(const struct fs_node *node, char *out, size_t size);
+/* Saving to disk: the whole tree as one block, and back. fs_serialize
+   allocates *data (free it with kfree) and reports the change count it
+   captured. fs_deserialize replaces the tree only if the data is valid. */
+uint32_t fs_change_count(void);
+int fs_serialize(char **data, uint32_t *length, uint32_t *change_count);
+int fs_deserialize(const char *data, uint32_t length);
+
 /* Totals for files and folders below `node`, including itself. */
 void fs_usage(const struct fs_node *node, uint32_t *files, uint32_t *dirs, uint32_t *bytes);
 

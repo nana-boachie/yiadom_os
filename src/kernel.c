@@ -12,6 +12,7 @@
 #include "pmm.h"
 #include "serial.h"
 #include "shell.h"
+#include "store.h"
 #include "task.h"
 #include "timer.h"
 
@@ -62,9 +63,29 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     ok("Paging on; page 0 unmapped to catch null pointers");
 
     fs_init();
-    ok("In-memory filesystem");
+    switch (store_init()) {
+    case STORE_LOADED:
+        ok("Files loaded from disk");
+        break;
+    case STORE_FORMATTED:
+        ok("New disk formatted; files will be saved to it");
+        break;
+    case STORE_FAILED:
+        console_set_color(0x0E);
+        kprintf("  [warn] ");
+        console_set_color(0x07);
+        kprintf("Disk found but could not be written; files stay in memory\n");
+        break;
+    case STORE_NO_DISK:
+        console_set_color(0x0E);
+        kprintf("  [warn] ");
+        console_set_color(0x07);
+        kprintf("No disk attached; files stay in memory and vanish on reboot\n");
+        break;
+    }
     tasks_init();
-    ok("Scheduler and idle task");
+    store_start_autosave();
+    ok("Scheduler, idle task and autosave");
     timer_init();
     keyboard_init();
     __asm__ volatile ("sti");

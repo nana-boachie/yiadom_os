@@ -8,8 +8,10 @@
 
 extern char kernel_end[];
 
-static uint32_t bitmap[MAX_FRAMES / 32]; /* 1 bit per frame, 1 = in use */
-static uint32_t free_frames, usable_frames, top_frame, next_hint;
+/* 1 bit per frame, 1 = in use. Placed just after the kernel and sized for
+   the RAM actually present: 1 KiB covers 32 MiB. */
+static uint32_t *bitmap;
+static uint32_t free_frames, usable_frames, top_frame, next_hint, top_limit;
 
 static int is_used(uint32_t frame)
 {
@@ -30,8 +32,8 @@ static void release_range(uint64_t address, uint64_t length)
 {
     uint64_t first = (address + PAGE_SIZE - 1) >> 12; /* whole frames only */
     uint64_t end = (address + length) >> 12;
-    if (end > MAX_FRAMES)
-        end = MAX_FRAMES;
+    if (end > top_limit)
+        end = top_limit;
     for (uint64_t f = first; f < end; ++f) {
         uint32_t frame = (uint32_t)f;
         if (is_used(frame)) {
@@ -44,9 +46,32 @@ static void release_range(uint64_t address, uint64_t length)
     }
 }
 
+static uint32_t highest_frame(const struct multiboot_info *info)
+{
+    uint64_t top = 0;
+    if (info->flags & MULTIBOOT_INFO_MEMORY_MAP) {
+        uint32_t entry = info->mmap_addr;
+        uint32_t end = info->mmap_addr + info->mmap_length;
+        while (entry < end) {
+            const struct multiboot_mmap_entry *e = (const void *)entry;
+            if (e->type == MULTIBOOT_MEMORY_AVAILABLE && e->addr + e->len > top)
+                top = e->addr + e->len;
+            entry += e->size + 4;
+        }
+    } else if (info->flags & MULTIBOOT_INFO_MEMORY) {
+        top = 0x100000 + (uint64_t)info->mem_upper * 1024;
+    }
+    top >>= 12;
+    return top > MAX_FRAMES ? MAX_FRAMES : (uint32_t)top;
+}
+
 void pmm_init(const struct multiboot_info *info)
 {
-    memset(bitmap, 0xFF, sizeof bitmap);
+    uint32_t frames = highest_frame(info);
+    uint32_t bitmap_bytes = (frames + 31) / 32 * 4;
+    bitmap = (uint32_t *)(((uint32_t)kernel_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
+    memset(bitmap, 0xFF, bitmap_bytes);
+    top_limit = frames;
 
     if (info->flags & MULTIBOOT_INFO_MEMORY_MAP) {
         uint32_t entry = info->mmap_addr;
@@ -61,10 +86,10 @@ void pmm_init(const struct multiboot_info *info)
         release_range(0x100000, (uint64_t)info->mem_upper * 1024);
     }
 
-    /* Keep the first 1 MiB (BIOS data, VGA memory, the Multiboot info) and
-       the kernel image itself. */
-    uint32_t kernel_frames = ((uint32_t)kernel_end + PAGE_SIZE - 1) / PAGE_SIZE;
-    for (uint32_t frame = 0; frame < kernel_frames && frame < MAX_FRAMES; ++frame) {
+    /* Keep the first 1 MiB (BIOS data, VGA memory, the Multiboot info),
+       the kernel image and the bitmap itself. */
+    uint32_t kernel_frames = ((uint32_t)bitmap + bitmap_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
+    for (uint32_t frame = 0; frame < kernel_frames && frame < frames; ++frame) {
         if (!is_used(frame)) {
             set_used(frame);
             --free_frames;
