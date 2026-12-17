@@ -8,7 +8,10 @@
 
 mod c; // the C functions and helpers Rust calls
 mod calc;
+mod e1000;
+mod net;
 mod pipe;
+mod tcp;
 
 /// Rust code that hits a bug (an index out of range, say) ends up here.
 /// It doesn't format the details: that would pull in core::fmt, ~15 KB.

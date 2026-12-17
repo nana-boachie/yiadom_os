@@ -64,7 +64,7 @@ clock, uptime, task count, free memory and a button per terminal.
 
   | Keys | Does |
   | --- | --- |
-  | Alt+Enter | Open a terminal (up to 8) |
+  | Alt+Shift+Enter (or Alt+Enter) | Open a terminal (up to 8). QEMU's window on Windows catches plain Alt+Enter, so Shift helps it through |
   | Alt+Q, or `exit` | Close the focused terminal and stop everything started in it |
   | Alt+Tab, Alt+arrows, Alt+1..8, a click | Move the focus |
   | Alt+M | Make the focused terminal the main (left) one |
@@ -217,6 +217,10 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `clock` | A window with an analogue clock and the date |
 | `paint [file]` | A window to draw in: click a colour, left paints, right erases; `s` saves (default `/home/picture.pnt`), `c` clears, `q` or Alt+Q saves and quits |
 | `snake` | An original snake-style game in a window: arrows or WASD, `p` pauses, Space plays again |
+| `net` | The network card and the address DHCP gave this computer |
+| `host name...` | Looks names up through DNS |
+| `ping host [count]` | Echo requests, with the round trip of each |
+| `fetch http://host[:port]/path [file]` | Downloads a page over HTTP (follows redirects) to the screen, a pipe or a file |
 
 #### Windows
 
@@ -315,6 +319,13 @@ eax, -1 on error):
 | 29 | window_draw | records, count: each 40 bytes (op 1 fill, 2 line, 3 text; x, y, w, h, colour, background, text, length) |
 | 30 | window_event | timeout in ms (0xFFFFFFFF: forever), -, buffer for type, key, x, y, buttons; 1, or 0 on timeout |
 | 31 | window_close | closes the window (also done when the program ends) |
+| 32 | net_info | buffer for address, mask, router, DNS, hardware address, card found, configured |
+| 33 | resolve | name, length, buffer for the address; -1 no such name, -2 no answer |
+| 34 | ping | address, sequence number, timeout ms; the round trip in ms or -1 |
+| 35 | tcp_connect | address, port; a connection 1-8, or -1 refused, -2 timed out, -3 no network, -4 full |
+| 36 | tcp_send | connection, data, length; waits until it is all queued |
+| 37 | tcp_receive | connection, buffer, capacity; waits for data, 0 once the other side has closed |
+| 38 | tcp_close | connection (also done when the program ends) |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -329,6 +340,26 @@ Memory layout: the kernel's 1:1 map of RAM below 1 GiB and its heap at
 Programs get 1-3 GiB: code from `0x40000000`, memory from `sbrk` after it,
 and a 32 KiB stack ending at `0xC0000000`.
 
+### Networking
+
+`run.ps1` gives QEMU an Intel e1000 card on its built-in "user" network,
+which works like a home router: it hands out an address by DHCP (10.0.2.15),
+answers DNS at 10.0.2.3, and passes connections on to the internet through
+Windows. 10.0.2.2 is the Windows PC itself, so `fetch http://10.0.2.2:8000/`
+reaches a web server running on it.
+
+The stack is written in Rust and kept small (about 13 KiB): a kernel task
+called `net` checks the card every 10 ms, so there are no interrupt handlers;
+packets are built straight in the card's buffers. TCP keeps sent data until
+it is acknowledged, sends it again after 1, 2, 4, 8 s, advertises its free
+receive space so a fast server can't overrun a slow program, and closes
+properly. Not there yet: being a server (accepting connections), UDP for
+programs, and https, which needs TLS encryption.
+
+QEMU's user network can't pass pings to the internet from Windows, and it
+never says "refused" for a closed port on the PC (`fetch` gives up after
+about 15 s); `ping 10.0.2.2` works.
+
 ### Rust in the kernel
 
 The kernel is moving from C to Rust one module at a time. `src/rust` is one
@@ -341,6 +372,9 @@ doesn't change, and every step can be booted and tested on its own.
 | --- | --- | --- |
 | `rust/calc.rs` | `calc.c` | The `calc` expression parser |
 | `rust/pipe.rs` | `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
+| `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
+| `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
+| `rust/tcp.rs` | (new) | TCP connections (the client side) |
 | `rust/c.rs` | | The C functions Rust calls (heap, tasks, panic) and `NoInterrupts` |
 
 Code that sleeps while other tasks change the same data (like a pipe) works
@@ -473,12 +507,14 @@ Rust programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
 date and folder calls for programs, a PS/2 mouse, and a tiling desktop of
-terminals in graphics mode, and windows that Rust programs draw in.
+terminals in graphics mode, windows that Rust programs draw in, and
+networking (DHCP, DNS, ping, TCP and an HTTP client) written in Rust.
 
 Next:
 
-1. More window programs: a file browser and a text viewer.
-2. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. A tiny AI that learns, working offline and online.
+2. More window programs: a file browser and a text viewer.
+3. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick). Real graphics cards have no Bochs adapter, so the desktop
    would need GRUB to set the screen mode and a font of its own; until then
    real hardware gets text mode.

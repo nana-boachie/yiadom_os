@@ -94,7 +94,7 @@ static void layout(void)
     for (int i = 0; i < count; ++i)
         place(terms[i], 0, 0, 0, 0);
     if (count == 0) {
-        const char *hint = "No terminals open. Press Alt+Enter for one, or Alt+H for all the keys.";
+        const char *hint = "No terminals open. Press Alt+Shift+Enter for one, or Alt+H for all the keys.";
         gfx_text((WIDTH - (int32_t)strlen(hint) * 8) / 2, HEIGHT / 2, hint, palette[8], BACKGROUND);
     } else if (count == 1 || zoomed) {
         place(terms[zoomed ? focus : 0], GAP, top, w, h);
@@ -240,16 +240,17 @@ static void show_pointer(int32_t x, int32_t y)
 static const char *const help_lines[] = {
     "Yiadom desktop keys",
     "",
-    "Alt+Enter      open a terminal (up to 8 tiles)",
-    "Alt+Q, exit    close the focused tile",
-    "Alt+Tab        next tile; Alt+Shift+Tab goes back",
-    "Alt+arrows     move between tiles",
-    "Alt+1 .. 8     go to tile 1 .. 8 (the numbers up top)",
-    "Alt+M          make this tile the big one on the left",
-    "Alt+F          this tile full screen, and back",
-    "Click          focus a tile, or a number on the top bar",
-    "Ctrl+C         stop the program in this terminal",
-    "Alt+H          show or hide these keys",
+    "Alt+Shift+Enter  open a terminal (up to 8 tiles);",
+    "                 Alt+Enter too, where QEMU lets it through",
+    "Alt+Q, exit      close the focused tile",
+    "Alt+Tab          next tile; Alt+Shift+Tab goes back",
+    "Alt+arrows       move between tiles",
+    "Alt+1 .. 8       go to tile 1 .. 8 (the numbers up top)",
+    "Alt+M            make this tile the big one on the left",
+    "Alt+F            this tile full screen, and back",
+    "Click            focus a tile, or a number on the top bar",
+    "Ctrl+C           stop the program in this terminal",
+    "Alt+H            show or hide these keys",
     "",
     "The first tile fills the left half; the rest stack",
     "on the right. Type 'help' in a terminal for commands.",
@@ -259,7 +260,7 @@ static const char *const help_lines[] = {
 
 static void draw_help(void)
 {
-    enum { LINES = sizeof help_lines / sizeof help_lines[0], PANEL_W = 61 * 8, PANEL_H = (LINES + 4) * 16 };
+    enum { LINES = sizeof help_lines / sizeof help_lines[0], PANEL_W = 64 * 8, PANEL_H = (LINES + 4) * 16 };
     int32_t x = (WIDTH - PANEL_W) / 2, y = (HEIGHT - PANEL_H) / 2;
     gfx_fill(x, y, PANEL_W, PANEL_H, palette[0]);
     gfx_frame(x, y, PANEL_W, PANEL_H, BORDER, FOCUS_EDGE);

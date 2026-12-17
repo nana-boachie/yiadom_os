@@ -8,6 +8,7 @@
 #include "kstring.h"
 #include "multiboot.h"
 #include "mouse.h"
+#include "net.h"
 #include "desktop.h"
 #include "commands.h"
 #include "paging.h"
@@ -37,6 +38,12 @@ static void ok(const char *what)
     kprintf("  [ ok ] ");
     console_set_color(0x07);
     kprintf("%s\n", what);
+}
+
+static void ok_mac(const uint8_t *mac)
+{
+    ok("Intel e1000 network card; asking DHCP for an address ('net' shows it)");
+    kprintf("         hardware address %02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 }
 
 __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
@@ -119,6 +126,9 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
         ok("PS/2 mouse");
     }
 
+    uint8_t mac[6];
+    if (net_start(mac))
+        ok_mac(mac);
     if (loader[0])
         kprintf("  Booted by %s.\n", loader);
     commands_start_background();

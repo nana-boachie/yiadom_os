@@ -11,6 +11,7 @@
 #include "paging.h"
 #include "pipe.h"
 #include "mouse.h"
+#include "net.h"
 #include "pmm.h"
 #include "rtc.h"
 #include "task.h"
@@ -31,7 +32,8 @@ enum {
     SYS_SPAWN, SYS_WAIT, SYS_OPEN, SYS_CLOSE, SYS_READ, SYS_WRITE_TO, SYS_SEEK, SYS_STAT,
     SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR, SYS_DATE, SYS_CHANGE_DIR,
     SYS_CURRENT_DIR, SYS_MOUSE, SYS_WINDOW_OPEN, SYS_WINDOW_DRAW, SYS_WINDOW_EVENT,
-    SYS_WINDOW_CLOSE,
+    SYS_WINDOW_CLOSE, SYS_NET_INFO, SYS_RESOLVE, SYS_PING, SYS_TCP_CONNECT, SYS_TCP_SEND,
+    SYS_TCP_RECEIVE, SYS_TCP_CLOSE,
 };
 
 /* An open file or folder. Folders are read one entry at a time. */
@@ -709,6 +711,7 @@ void process_task_ended(struct task *t)
         desktop_window_closed(p->window);
         p->window = 0;
     }
+    tcp_program_ended(p->pid);
 }
 
 /* ---- system calls ------------------------------------------------------ */
@@ -1237,6 +1240,34 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
             desktop_window_closed(me->window);
             me->window = 0;
         }
+        result = 0;
+        break;
+    case SYS_NET_INFO: /* into c */
+        if (user_range(c, sizeof(struct net_info))) {
+            net_info((struct net_info *)c);
+            result = 0;
+        }
+        break;
+    case SYS_RESOLVE: /* name a, length b; the address into c */
+        if (b <= 255 && user_range(a, b) && user_range(c, 4))
+            result = net_resolve((const char *)a, b, (uint32_t *)c);
+        break;
+    case SYS_PING: /* address a, sequence b, timeout c ms */
+        result = net_ping(a, b, c > 10000 ? 10000 : c);
+        break;
+    case SYS_TCP_CONNECT: /* address a, port b */
+        result = b && b < 65536 ? tcp_connect(me->pid, a, b) : -1;
+        break;
+    case SYS_TCP_SEND: /* connection a, data b, length c */
+        if (user_range(b, c))
+            result = tcp_send(me->pid, a, (const void *)b, c);
+        break;
+    case SYS_TCP_RECEIVE: /* connection a, buffer b, capacity c */
+        if (user_range(b, c))
+            result = tcp_receive(me->pid, a, (void *)b, c);
+        break;
+    case SYS_TCP_CLOSE:
+        tcp_close(me->pid, a);
         result = 0;
         break;
     case SYS_MOUSE: { /* state; with b = 1, first waits until it changes from a */

@@ -200,7 +200,7 @@ static void cmd_help(int argc, char **argv)
             "Programs run in their own protected memory; Ctrl+C stops one,\n"
             "'name &' runs one in the background (see jobs, fg, kill %%1).\n");
     if (desktop_active())
-        kprintf("Desktop: Alt+Enter new terminal, Alt+Q or exit closes one, Alt+Tab/arrows/1-8\n"
+        kprintf("Desktop: Alt+Shift+Enter new terminal, Alt+Q or exit closes one, Alt+Tab/arrows/1-8\n"
                 "or a click moves between them, Alt+M makes one the main, Alt+F full screen.\n"
                 "Alt+H shows all the desktop keys. Try 'clock &', 'paint &' or 'snake'.\n");
 }

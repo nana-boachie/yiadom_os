@@ -26,5 +26,5 @@ if (-not $Quick -and (Test-Path $iso)) {
     if (-not $Quick) { Write-Warning 'No GRUB image, booting the kernel directly instead.' }
     $boot = @('-kernel', "$PSScriptRoot/build/yiadom.elf")
 }
-& $qemuPath -m 32M -no-reboot -no-shutdown @boot -drive "file=$disk,format=raw,index=0,media=disk"
+& $qemuPath -m 32M -no-reboot -no-shutdown -nic user,model=e1000 @boot -drive "file=$disk,format=raw,index=0,media=disk"
 if ($LASTEXITCODE -ne 0) { throw 'QEMU exited with an error.' }

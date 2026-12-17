@@ -45,6 +45,13 @@ const WINDOW_OPEN: u32 = 28;
 const WINDOW_DRAW: u32 = 29;
 const WINDOW_EVENT: u32 = 30;
 const WINDOW_CLOSE: u32 = 31;
+const NET_INFO: u32 = 32;
+const RESOLVE: u32 = 33;
+const PING: u32 = 34;
+const TCP_CONNECT: u32 = 35;
+const TCP_SEND: u32 = 36;
+const TCP_RECEIVE: u32 = 37;
+const TCP_CLOSE: u32 = 38;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -729,4 +736,84 @@ pub fn num_text(value: i64, buffer: &mut [u8; 20]) -> &str {
         buffer[at + i] = digits[count - 1 - i];
     }
     core::str::from_utf8(&buffer[..at + count]).unwrap_or("")
+}
+
+// ---- the network ------------------------------------------------------------
+// Addresses are u32s: 10.0.2.15 is 0x0A00020F.
+
+#[repr(C)]
+pub struct NetInfo {
+    pub ip: u32,
+    pub mask: u32,
+    pub gateway: u32,
+    pub dns: u32,
+    pub mac: [u8; 6],
+    pub card: bool,       // a network card was found
+    pub configured: bool, // DHCP gave us an address
+}
+
+pub fn net_info() -> NetInfo {
+    let mut info = NetInfo { ip: 0, mask: 0, gateway: 0, dns: 0, mac: [0; 6], card: false, configured: false };
+    syscall(NET_INFO, 0, 0, &mut info as *mut NetInfo as u32);
+    info
+}
+
+/// A name ("example.com") or a dotted address to an address.
+/// Err(-1): no such name; Err(-2): no network or no answer.
+pub fn resolve(name: &str) -> Result<u32, i32> {
+    let mut ip = 0u32;
+    match syscall(RESOLVE, name.as_ptr() as u32, name.len() as u32, &mut ip as *mut u32 as u32) {
+        0 => Ok(ip),
+        e => Err(e),
+    }
+}
+
+/// One ping; the round trip in ms, or None if no reply came in `timeout_ms`.
+pub fn ping(ip: u32, sequence: u32, timeout_ms: u32) -> Option<u32> {
+    let ms = syscall(PING, ip, sequence, timeout_ms);
+    if ms < 0 { None } else { Some(ms as u32) }
+}
+
+/// "10.0.2.15"
+pub fn ip_text(ip: u32, buffer: &mut [u8; 16]) -> &str {
+    let mut at = 0;
+    for (i, part) in ip.to_be_bytes().iter().enumerate() {
+        let mut n = [0u8; 20];
+        for &b in num_text(*part as i64, &mut n).as_bytes() {
+            buffer[at] = b;
+            at += 1;
+        }
+        if i < 3 {
+            buffer[at] = b'.';
+            at += 1;
+        }
+    }
+    core::str::from_utf8(&buffer[..at]).unwrap_or("")
+}
+
+/// A TCP connection; closed when dropped.
+pub struct Tcp(u32);
+
+impl Tcp {
+    /// Err(-1) refused, -2 timed out, -3 no network, -4 too many connections.
+    pub fn connect(ip: u32, port: u16) -> Result<Tcp, i32> {
+        let id = syscall(TCP_CONNECT, ip, port as u32, 0);
+        if id > 0 { Ok(Tcp(id as u32)) } else { Err(id) }
+    }
+
+    pub fn send(&self, data: &[u8]) -> bool {
+        syscall(TCP_SEND, self.0, data.as_ptr() as u32, data.len() as u32) == data.len() as i32
+    }
+
+    /// Waits for data: Some(0) once the other side has closed, None if it broke.
+    pub fn receive(&self, buffer: &mut [u8]) -> Option<usize> {
+        let n = syscall(TCP_RECEIVE, self.0, buffer.as_mut_ptr() as u32, buffer.len() as u32);
+        if n < 0 { None } else { Some(n as usize) }
+    }
+}
+
+impl Drop for Tcp {
+    fn drop(&mut self) {
+        syscall(TCP_CLOSE, self.0, 0, 0);
+    }
 }
