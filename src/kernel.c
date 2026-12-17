@@ -1,22 +1,70 @@
 #include <stdint.h>
 #include "console.h"
+#include "gdt.h"
+#include "idt.h"
+#include "keyboard.h"
+#include "kprintf.h"
+#include "kstring.h"
+#include "multiboot.h"
+#include "paging.h"
+#include "pic.h"
+#include "pmm.h"
+#include "serial.h"
+#include "shell.h"
+#include "task.h"
+#include "timer.h"
 
-__attribute__((noreturn)) void kernel_main(uint32_t boot_magic)
+static void ok(const char *what)
 {
+    console_set_color(0x0A);
+    kprintf("  [ ok ] ");
+    console_set_color(0x07);
+    kprintf("%s\n", what);
+}
+
+__attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
+                                           const struct multiboot_info *info)
+{
+    serial_init();
     console_clear();
-    if (boot_magic == 0x2BADB002) {
-        console_set_color(0x0A);
-        console_write("Yiadom OS - written in C\n\n");
-        console_set_color(0x07);
-        console_write("Lesson 2: a text console\n");
-        console_write("Newlines move the cursor. Long lines wrap automatically.\n\n");
-        for (unsigned int line = 0; line < 30; ++line)
-            console_write("Hello from the C kernel!\n");
-        console_set_color(0x0B);
-        console_write("Try changing the loop count from 5 to 30 to see scrolling.\n");
-    } else {
+    console_status(" Yiadom OS   booting...");
+
+    if (boot_magic != MULTIBOOT_BOOT_MAGIC) {
         console_set_color(0x0C);
-        console_write("Boot error: expected a Multiboot loader.\n");
+        kprintf("Boot error: expected a Multiboot loader.\n");
+        for (;;) __asm__ volatile ("cli; hlt");
     }
-    for (;;) __asm__ volatile ("hlt");
+
+    /* Copy the loader's name now; low memory is not ours to trust later. */
+    char loader[32];
+    loader[0] = 0;
+    if (info->flags & MULTIBOOT_INFO_LOADER_NAME)
+        strlcopy(loader, (const char *)info->boot_loader_name, sizeof loader);
+
+    console_set_color(0x0B);
+    kprintf("Yiadom OS - a small 32-bit x86 kernel written in C\n\n");
+    console_set_color(0x07);
+
+    gdt_init();
+    ok("Segment table (GDT)");
+    idt_init();
+    pic_init();
+    ok("Interrupt table (IDT) and interrupt controllers");
+
+    pmm_init(info);
+    kprintf("  [ ok ] Physical memory: %u KiB usable\n", pmm_total_bytes() / 1024);
+    paging_init();
+    ok("Paging on; page 0 unmapped to catch null pointers");
+
+    tasks_init();
+    ok("Scheduler and idle task");
+    timer_init();
+    keyboard_init();
+    __asm__ volatile ("sti");
+    ok("Timer (100 Hz) and keyboard interrupts");
+
+    if (loader[0])
+        kprintf("\nBooted by %s.\n", loader);
+    kprintf("Type 'help' for a list of commands.\n\n");
+    shell_run();
 }

@@ -20,8 +20,10 @@ _start:
     cld
     mov $stack_top, %esp
     xor %ebp, %ebp
-    # Preserve 16-byte call alignment while passing the bootloader magic.
-    sub $12, %esp
+    # kernel_main(magic in eax, multiboot info pointer in ebx).
+    # 8 bytes of padding plus two arguments keep 16-byte call alignment.
+    sub $8, %esp
+    push %ebx
     push %eax
     call kernel_main
 1:

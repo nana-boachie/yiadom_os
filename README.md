@@ -16,7 +16,61 @@ This builds `build/yiadom.elf` and boots it in QEMU. To compile without running,
 use `.\build.ps1`. QEMU loads the Multiboot ELF directly; it is not yet a disk
 image. Close QEMU to stop.
 
-## Lesson 1: boot and print
+## What it does now
+
+Booting prints a checklist, then opens a shell. Row 0 is a status bar showing
+uptime, task count and free memory.
+
+- **CPU setup**: its own GDT and IDT. Every CPU exception stops the system
+  with a panic screen naming the exception, the task, the registers and, for
+  page faults, the faulting address.
+- **Interrupts**: both PICs remapped to vectors 32-47; a 100 Hz PIT timer and
+  a PS/2 keyboard driver (US layout, Shift, Caps Lock, Ctrl).
+- **Memory**: a bitmap physical frame allocator built from the Multiboot
+  memory map; paging with all RAM identity-mapped except page 0, so null
+  pointers fault; a kernel heap (`kmalloc`, `kzalloc`, `kfree`) at
+  `0xD0000000` that maps pages on demand and merges freed blocks.
+- **Multitasking**: preemptive round-robin kernel tasks with 50 ms time
+  slices, plus `task_yield`, `task_sleep`, blocking and `task_exit`. The
+  keyboard blocks the shell until a key arrives, so an idle system halts the
+  CPU instead of spinning.
+- **Output**: `kprintf` and `ksnprintf`; everything on screen is mirrored to
+  the COM1 serial port.
+
+Shell commands: `help`, `clear` (Ctrl+L), `echo`, `uptime`, `mem`, `ps`,
+`spawn [counter|spinner]`, `kill <id>`, `sleep <ms>`, `color <0xBF>`,
+`heaptest`, `history`, `crash [null]`, `reboot`, `shutdown`.
+
+To see the serial log in the terminal, run QEMU yourself with
+`-serial stdio`:
+
+```powershell
+& 'C:\Program Files\qemu\qemu-system-i386.exe' -m 32M -serial stdio -kernel build\yiadom.elf
+```
+
+Build note: `build.ps1` passes `-mcpu=i686`. Without it the compiler may copy
+64-bit values through SSE registers even with `-mno-sse`, and the kernel never
+enables SSE, so those instructions fault as "Invalid opcode".
+
+### Source map
+
+| File | Purpose |
+| --- | --- |
+| `boot.S`, `linker.ld` | Multiboot entry, boot stack, memory layout |
+| `gdt.c`, `idt.c`, `isr.S` | Segments, interrupt table, entry stubs, panics |
+| `pic.c`, `timer.c`, `keyboard.c` | Interrupt controller and drivers |
+| `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
+| `task.c` | Tasks and the scheduler |
+| `console.c`, `serial.c`, `kprintf.c` | Text output |
+| `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
+| `shell.c`, `kernel.c` | Shell commands and boot sequence |
+
+## Early lessons
+
+These describe the first versions of the kernel; the code has since grown
+past them.
+
+### Lesson 1: boot and print
 
 `src/boot.S` supplies the Multiboot header, disables interrupts, reserves a
 16 KiB stack, and calls `kernel_main` with the bootloader magic value.
@@ -30,7 +84,7 @@ There is no standard library or host OS underneath this kernel.
 Try changing the greeting and its color (`0x0A` green, `0x0B` cyan).
 Rebuild after each change. Explain why the color is shifted left by eight bits.
 
-## Lesson 2: a text console
+### Lesson 2: a text console
 
 `console_write` prints at a saved row and column. `\n` starts a new line;
 `\r` returns to the start of the current line. After column 79, text wraps.
@@ -41,25 +95,74 @@ clears the last row, and continues there. Existing characters retain their color
 The cursor is a position stored in C variables; there is no visible hardware
 cursor yet. Output is ASCII, without tab expansion or Unicode support.
 
-Experiments in `src/kernel.c`:
+Experiments (Lesson 3 replaced the demo loop in `src/kernel.c`; add a loop
+back to try these):
 
 - Change the loop count from 5 to 30 and observe which lines scroll away.
 - Print a string longer than 80 characters to check wrapping.
 - Print `"First\rNext"` and predict which characters remain.
 - Explain why scrolling copies from top to bottom and clears the final row.
 
-## Learning path toward processes
+### Lesson 3: CPU setup with a GDT and an IDT
 
-1. Console: newlines, cursor position, wrapping, scrolling.
-2. CPU setup: global descriptor table and interrupt descriptor table.
-3. Exceptions: report faults clearly.
-4. Hardware interrupts: timer and keyboard.
-5. Memory: boot memory map, physical page allocation, paging.
-6. Kernel tasks: separate stacks and saved CPU registers.
-7. Cooperative scheduling: two tasks switching with `yield`.
-8. Preemption: timer-driven scheduling and task states.
-9. User processes: separate address spaces, ring 3, system calls.
+Until now the kernel ran on tables the bootloader left behind. This lesson
+installs the kernel's own.
 
-The current kernel has no processes, scheduler, input, allocator, or filesystem.
-Build and understand one lesson at a time. Kernel tasks teach context switching;
-isolated user processes require paging and privilege protection later.
+**Global descriptor table.** `src/gdt.c` builds three 8-byte segment
+descriptors: the required null entry, ring 0 code, and ring 0 data. Both real
+segments use base 0 and a 4 GiB limit, a "flat" model where segmentation stays
+out of the way and paging will handle protection later. A selector is the
+entry's byte offset in the table, so code is `0x08` and data is `0x10`.
+
+`lgdt` only tells the CPU where the table is. Each segment register caches its
+old descriptor until it is reloaded, so `gdt_init` far-jumps to reload `CS`,
+then moves `0x10` into `DS`, `ES`, `FS`, `GS`, and `SS`. QEMU's Multiboot
+loader also uses `0x08` for code, so the printed value does not change; the
+difference is that the descriptor now comes from our table.
+
+**Interrupt descriptor table.** `src/idt.c` fills vectors 0 to 31, the CPU
+exceptions, with 32-bit interrupt gates (`0x8E`: present, ring 0, interrupts
+off while the handler runs). Vectors 32 to 255 stay empty until hardware
+interrupts arrive in Lesson 5.
+
+`src/isr.S` has one small stub per exception. Some exceptions push an error
+code and some do not, so stubs without one push a zero. Every stub then pushes
+its vector number and jumps to `isr_common`, which saves all registers with
+`pusha` and calls `isr_handler` in C with a pointer to that saved
+`struct interrupt_frame`. On return it restores the registers and uses `iret`.
+
+The kernel tests the table with `int3`. A breakpoint is a *trap*: the saved
+`eip` already points past the instruction, so the handler returns and
+`kernel_main` continues. Other exceptions are *faults* that would repeat
+forever if the handler returned, so for now it prints the vector and halts.
+Interrupts are still disabled; `int3` works because software interrupts ignore
+the interrupt flag.
+
+`console_write_dec` and `console_write_hex` print numbers. Array initializers
+such as `char text[11] = "0x"` are avoided because the compiler may turn them
+into calls to `memset`, which this kernel does not have.
+
+Experiments:
+
+- Uncomment the division by zero in `src/kernel.c`. Predict the vector number
+  before booting.
+- Replace `int3` with `__asm__ volatile ("int $4")`. Why does the kernel halt
+  instead of returning?
+- Remove the far jump from `gdt_init`. Does it still boot? Why is that luck
+  rather than correctness?
+- Change the code descriptor's access byte from `0x9A` to `0x92` (data instead
+  of code). Explain what happens at the far jump.
+- Compare the return address printed for `int3` with `build/yiadom.elf` using
+  `zig objdump -d build/yiadom.elf`.
+
+## Roadmap
+
+Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
+physical memory, paging, kernel heap, preemptive kernel tasks.
+
+Next:
+
+1. User processes: separate page directories, ring 3, a TSS, and system calls
+   through `int 0x80`.
+2. A RAM disk and a simple filesystem, then loading programs from it.
+3. Boot from a disk image with GRUB instead of QEMU's `-kernel`.

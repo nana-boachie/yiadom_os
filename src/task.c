@@ -1,0 +1,240 @@
+#include "task.h"
+#include "gdt.h"
+#include "heap.h"
+#include "idt.h"
+#include "io.h"
+#include "kstring.h"
+#include "timer.h"
+
+enum { STACK_SIZE = 16384, TIME_SLICE_TICKS = 5 };
+
+static struct task boot_task;
+static struct task *current;
+static struct task *idle_task;
+static uint32_t next_id;
+static uint32_t slice;
+static int scheduler_ready;
+
+static void idle(void)
+{
+    for (;;)
+        __asm__ volatile("sti; hlt");
+}
+
+void tasks_init(void)
+{
+    boot_task.id = next_id++;
+    strlcopy(boot_task.name, "kernel", sizeof boot_task.name);
+    boot_task.state = TASK_RUNNING;
+    boot_task.next = &boot_task;
+    current = &boot_task;
+    idle_task = task_create("idle", idle);
+    if (!idle_task)
+        panic("tasks: cannot create the idle task");
+    scheduler_ready = 1;
+}
+
+struct task *task_create(const char *name, void (*entry)(void))
+{
+    struct task *t = kzalloc(sizeof *t);
+    void *stack = kmalloc(STACK_SIZE);
+    if (!t || !stack) {
+        kfree(t);
+        kfree(stack);
+        return 0;
+    }
+
+    /* Build the stack as if the task had been interrupted just before its
+       first instruction. The scheduler "returns" into it with iret. */
+    uint32_t *sp = (uint32_t *)((uint8_t *)stack + STACK_SIZE);
+    *--sp = (uint32_t)task_exit;  /* return address if entry() returns */
+    *--sp = 0x202;                /* eflags: interrupts enabled */
+    *--sp = GDT_KERNEL_CODE;      /* cs */
+    *--sp = (uint32_t)entry;      /* eip */
+    *--sp = 0;                    /* error code */
+    *--sp = 0;                    /* vector */
+    for (int i = 0; i < 8; ++i)   /* eax..edi for popa */
+        *--sp = 0;
+
+    t->stack = stack;
+    t->saved_esp = (uint32_t)sp;
+    t->state = TASK_READY;
+    strlcopy(t->name, name, sizeof t->name);
+
+    uint32_t flags = irq_save();
+    t->id = next_id++;
+    t->next = current->next;
+    current->next = t;
+    irq_restore(flags);
+    return t;
+}
+
+struct task *task_current(void)
+{
+    return current;
+}
+
+const char *task_current_name(void)
+{
+    return current ? current->name : "boot";
+}
+
+/* Remove dead tasks. Never the current one: we are still on its stack. */
+static void reap(void)
+{
+    struct task *prev = current;
+    struct task *t = current->next;
+    while (t != current) {
+        if (t->state == TASK_DEAD) {
+            prev->next = t->next;
+            kfree(t->stack);
+            kfree(t);
+            t = prev->next;
+        } else {
+            prev = t;
+            t = t->next;
+        }
+    }
+}
+
+struct interrupt_frame *schedule(struct interrupt_frame *frame)
+{
+    if (!scheduler_ready)
+        return frame;
+
+    current->saved_esp = (uint32_t)frame;
+    if (current->state == TASK_RUNNING)
+        current->state = TASK_READY;
+    reap();
+
+    uint32_t now = timer_ticks();
+    struct task *chosen = 0;
+    struct task *t = current->next;
+    for (int lap = 0; lap < 2 && !chosen; ++lap) {
+        do {
+            if (t->state == TASK_SLEEPING && (int32_t)(now - t->wake_tick) >= 0)
+                t->state = TASK_READY;
+            if (t->state == TASK_READY && t != idle_task) {
+                chosen = t;
+                break;
+            }
+            t = t->next;
+        } while (t != current->next);
+    }
+    if (!chosen)
+        chosen = idle_task;
+
+    slice = 0;
+    chosen->state = TASK_RUNNING;
+    current = chosen;
+    return (struct interrupt_frame *)chosen->saved_esp;
+}
+
+struct interrupt_frame *scheduler_tick(struct interrupt_frame *frame)
+{
+    if (!scheduler_ready)
+        return frame;
+    current->cpu_ticks++;
+    /* The idle task gives way at once; others run for a full time slice. */
+    if (current == idle_task || ++slice >= TIME_SLICE_TICKS)
+        return schedule(frame);
+    return frame;
+}
+
+struct interrupt_frame *scheduler_wake(struct interrupt_frame *frame)
+{
+    return current == idle_task ? schedule(frame) : frame;
+}
+
+void task_yield(void)
+{
+    __asm__ volatile("int $48" : : : "memory");
+}
+
+void task_sleep(uint32_t milliseconds)
+{
+    uint32_t ticks = milliseconds / (1000 / TIMER_HZ);
+    if (!ticks)
+        ticks = 1;
+    uint32_t flags = irq_save();
+    current->wake_tick = timer_ticks() + ticks;
+    current->state = TASK_SLEEPING;
+    task_yield();
+    irq_restore(flags);
+}
+
+void task_block(void)
+{
+    current->state = TASK_BLOCKED;
+    task_yield();
+}
+
+void task_unblock(struct task *task)
+{
+    if (task->state == TASK_BLOCKED)
+        task->state = TASK_READY;
+}
+
+void task_exit(void)
+{
+    __asm__ volatile("cli");
+    current->state = TASK_DEAD;
+    task_yield();
+    for (;;)
+        __asm__ volatile("hlt");
+}
+
+int task_kill(uint32_t id)
+{
+    uint32_t flags = irq_save();
+    int found = 0;
+    struct task *t = current;
+    do {
+        if (t->id == id && t != current && t != &boot_task && t != idle_task) {
+            t->state = TASK_DEAD;
+            found = 1;
+            break;
+        }
+        t = t->next;
+    } while (t != current);
+    irq_restore(flags);
+    return found;
+}
+
+void task_for_each(void (*visit)(const struct task *task, void *context), void *context)
+{
+    uint32_t flags = irq_save();
+    const struct task *t = &boot_task;
+    do {
+        if (t->state != TASK_DEAD)
+            visit(t, context);
+        t = t->next;
+    } while (t != &boot_task);
+    irq_restore(flags);
+}
+
+uint32_t task_count(void)
+{
+    uint32_t n = 0;
+    uint32_t flags = irq_save();
+    const struct task *t = &boot_task;
+    do {
+        if (t->state != TASK_DEAD)
+            ++n;
+        t = t->next;
+    } while (t != &boot_task);
+    irq_restore(flags);
+    return n;
+}
+
+const char *task_state_name(enum task_state state)
+{
+    switch (state) {
+    case TASK_RUNNING: return "running";
+    case TASK_READY: return "ready";
+    case TASK_SLEEPING: return "sleeping";
+    case TASK_BLOCKED: return "blocked";
+    case TASK_DEAD: return "dead";
+    }
+    return "?";
+}
