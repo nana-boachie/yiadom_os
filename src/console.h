@@ -15,8 +15,9 @@ void console_status(const char *text);
 unsigned console_column(void);
 void console_set_column(unsigned column);
 
-/* While a capture function is set, console output goes to it instead of the
-   screen. The shell uses this for "command > file". */
+/* While a capture function is set, console output from the task that set
+   it goes to the function instead of the screen; other tasks still print.
+   The shell uses this for "command > file". */
 typedef void (*console_capture_fn)(char c, void *context);
 void console_capture(console_capture_fn function, void *context);
 

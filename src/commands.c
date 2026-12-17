@@ -8,6 +8,7 @@
 #include "kprintf.h"
 #include "kstring.h"
 #include "pmm.h"
+#include "process.h"
 #include "rtc.h"
 #include "store.h"
 #include "task.h"
@@ -159,16 +160,16 @@ static void cmd_help(int argc, char **argv)
     for (unsigned g = 0; g < 5; ++g) {
         uint8_t saved = console_get_color();
         console_set_color(HEADING_COLOR);
-        kprintf("%-8s", groups[g]);
+        kprintf("%-9s", groups[g]);
         console_set_color(saved);
-        unsigned column = 8;
+        unsigned column = 9;
         for (unsigned i = 0; i < shell_command_count; ++i) {
             if (strcmp(shell_commands[i].group, groups[g]))
                 continue;
             unsigned length = (unsigned)strlen(shell_commands[i].name) + 1;
             if (column + length > 79) {
-                kprintf("\n        ");
-                column = 8;
+                kprintf("\n         ");
+                column = 9;
             }
             kprintf("%s ", shell_commands[i].name);
             column += length;
@@ -176,6 +177,10 @@ static void cmd_help(int argc, char **argv)
         /* Programs in /bin, which run in ring 3 with their own memory. */
         for (struct fs_node *c = g == 4 && bin ? bin->children : 0; c; c = c->next) {
             if (!c->is_dir) {
+                if (column + strlen(c->name) + 1 > 79) {
+                    kprintf("\n         ");
+                    column = 9;
+                }
                 kprintf("%s ", c->name);
                 column += (unsigned)strlen(c->name) + 1;
             }
@@ -184,7 +189,8 @@ static void cmd_help(int argc, char **argv)
     }
     kprintf("\n'help <command>' explains one. 'command > file' saves output, >> appends.\n"
             "Keys: Up/Down history, Left/Right/Home/End edit, Tab completes, Ctrl+L clears.\n"
-            "Programs run in their own protected memory; Ctrl+C stops one.\n");
+            "Programs run in their own protected memory; Ctrl+C stops one,\n"
+            "'name &' runs one in the background (see jobs, fg, kill %%1).\n");
 }
 
 static void cmd_clear(int argc, char **argv)
@@ -609,6 +615,13 @@ static void cmd_spawn(int argc, char **argv)
 static void cmd_kill(int argc, char **argv)
 {
     uint32_t id;
+    if (argc >= 2 && argv[1][0] == '%') {
+        if (!parse_number(argv[1] + 1, &id))
+            usage("kill");
+        else if (!process_kill_job(id))
+            fail("kill", argv[1], "no such running job (see 'jobs')");
+        return;
+    }
     if (argc < 2 || !parse_number(argv[1], &id)) {
         usage("kill");
         return;
@@ -617,6 +630,23 @@ static void cmd_kill(int argc, char **argv)
         kprintf("Killed task %u\n", id);
     else
         fail("kill", argv[1], "no such task, or it cannot be killed");
+}
+
+static void cmd_jobs(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    process_list_jobs();
+}
+
+static void cmd_fg(int argc, char **argv)
+{
+    uint32_t number = 0;
+    if (argc > 1 && !parse_number(argv[1][0] == '%' ? argv[1] + 1 : argv[1], &number)) {
+        usage("fg");
+        return;
+    }
+    if (process_foreground_job(number) == -1)
+        fail("fg", argc > 1 ? argv[1] : 0, "no such job (see 'jobs')");
 }
 
 static void cmd_color(int argc, char **argv)
@@ -761,7 +791,9 @@ const struct command shell_commands[] = {
     {"mem", "System", "mem", "Show memory, heap and file usage.", cmd_mem},
     {"ps", "System", "ps", "List running tasks.", cmd_ps},
     {"spawn", "System", "spawn [counter|spinner]", "Start a demo task: counter finishes after 5 s, spinner runs until killed.", cmd_spawn},
-    {"kill", "System", "kill id", "Stop a task.", cmd_kill},
+    {"kill", "System", "kill id | kill %job", "Stop a task, or a background job by its number.", cmd_kill},
+    {"jobs", "Programs", "jobs", "List programs running in the background (start one with: name &).", cmd_jobs},
+    {"fg", "Programs", "fg [job]", "Bring a background program (the newest if no number) to the front, e.g. so it can read the keyboard.", cmd_fg},
     {"color", "System", "color 0xBF", "Set text color: B = background, F = foreground (0-F).", cmd_color},
     {"heaptest", "System", "heaptest", "Stress-test the kernel heap.", cmd_heaptest},
     {"crash", "System", "crash [null]", "Trigger a CPU exception to see the panic screen.", cmd_crash},

@@ -1,4 +1,5 @@
 #include "console.h"
+#include "task.h"
 #include "io.h"
 #include "serial.h"
 #include <stddef.h>
@@ -10,6 +11,7 @@ static size_t column;
 static uint8_t color = 0x07;
 static console_capture_fn capture;
 static void *capture_context;
+static struct task *capture_owner; /* other tasks keep printing to the screen */
 static uint32_t output_count;
 
 static uint16_t cell(char character, uint8_t attribute)
@@ -83,7 +85,7 @@ static void put(char c)
 
 void console_putc(char c)
 {
-    if (capture) {
+    if (capture && task_current() == capture_owner) {
         capture(c, capture_context);
         return;
     }
@@ -95,7 +97,7 @@ void console_putc(char c)
 
 void console_write(const char *text)
 {
-    if (capture) {
+    if (capture && task_current() == capture_owner) {
         for (size_t i = 0; text[i]; ++i)
             capture(text[i], capture_context);
         return;
@@ -136,6 +138,7 @@ void console_capture(console_capture_fn function, void *context)
     uint32_t flags = irq_save();
     capture = function;
     capture_context = context;
+    capture_owner = task_current();
     irq_restore(flags);
 }
 

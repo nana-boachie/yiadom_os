@@ -55,8 +55,16 @@ clock, uptime, task count and free memory.
 - **Programs (user space)**: programs run in ring 3, each in its own page
   directory, so they can't touch the kernel, the hardware or each other. A
   bad pointer, a privileged instruction or a divide by zero stops only that
-  program, with a red message; Ctrl+C stops the one in the foreground. They
-  talk to the kernel through `int 0x80` (see below).
+  program, with a red message; Ctrl+C stops the one in the foreground (and
+  any programs it started). They talk to the kernel through `int 0x80` (see
+  below).
+- **Background jobs**: `name args &` runs a program in the background as a
+  numbered job. `jobs` lists them, `fg [n]` brings one to the front, and
+  `kill %n` stops one. When a job ends the shell says so right away (`[1]
+  Done  primes`), even while you are typing. A background program that asks
+  for keyboard input pauses until you `fg` it. Programs can start other
+  programs and wait for them (see `run`); if a parent ends first, its
+  children become jobs of their own. Up to 7 programs run at once.
 - **Output**: `kprintf` and `ksnprintf`; everything on screen is mirrored to
   the COM1 serial port.
 - **Shell**: a line editor (Left/Right, Home/End, Delete, Ctrl+A/E/U),
@@ -78,6 +86,7 @@ clock, uptime, task count and free memory.
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
 | System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
 | Shell | `help [command]`, `clear`, `echo`, `history` |
+| Programs | `jobs`, `fg [job]`, `kill %job`, plus every program in `/bin` |
 
 Examples:
 
@@ -87,6 +96,9 @@ ls /etc >> note.txt
 mkdir -p projects/os
 cp note.txt projects/os
 calc (0xFF + 1) * 3
+primes 9000000 > big.txt &
+guess &
+fg 2
 ```
 
 To see the serial log in the terminal, run QEMU yourself with
@@ -119,6 +131,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `guess` | Reading typed input: a number-guessing game |
 | `primes [limit]` | A CPU-bound program; the timer still preempts it |
 | `crashme null\|kernel\|port\|halt\|divide\|stack\|pointer` | Each kind of fault stops only the program |
+| `run [-p] prog args , prog args ...` | Starting programs from a program (spawn and wait); `-p` runs them at the same time |
 
 To add one, create `user/myprog.rs`:
 
@@ -139,7 +152,7 @@ fn main(args: Args) -> i32 {
 
 `user/sys.rs` is the runtime: `print`, `print_num`, `read_line`, `get_key`,
 `sleep`, `time_ms`, `pid`, `alloc`, `read_file`, `write_file`,
-`append_file`, `parse_int` and `exit`. It avoids `core::fmt` to keep
+`append_file`, `spawn`, `wait`, `parse_int` and `exit`. It avoids `core::fmt` to keep
 programs to a few KiB.
 
 System calls (`int 0x80`; eax = number, ebx/ecx/edx = arguments, result in
@@ -157,6 +170,11 @@ eax, -1 on error):
 | 7 | sbrk | bytes; returns the old end of the program's memory |
 | 8 | read_file | path, buffer, capacity; returns the file size |
 | 9, 10 | write_file, append_file | path, buffer, length |
+| 11 | spawn | command line, length; returns the new process id |
+| 12 | wait | process id of a child; returns its exit code |
+
+Output saved with `>` is collected while the program runs and written to the
+file when it ends (programs it starts write to the same place).
 
 Memory layout: the kernel's 1:1 map of RAM below 1 GiB and its heap at
 `0xD0000000` appear in every address space but only ring 0 may use them.
@@ -180,7 +198,7 @@ and a 32 KiB stack ending at `0xC0000000`.
 | `shell.c` | Line editor, completion, parsing, `>` redirection |
 | `commands.c` | Every shell command |
 | `vi.c` | The vi editor |
-| `process.c` | Program loading (ELF), system calls, program faults |
+| `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
 | `user/*.rs` | The programs in `/bin` |
 | `kernel.c` | Boot sequence |
@@ -279,10 +297,11 @@ Experiments:
 
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
-filesystem saved to disk, the real-time clock, an interactive shell, vi, and
-Rust programs running in ring 3 with system calls.
+filesystem saved to disk, the real-time clock, an interactive shell, vi,
+Rust programs running in ring 3 with system calls, and background jobs with
+programs that start other programs.
 
 Next:
 
-1. Run programs in the background (`program &`) and let them start others.
-2. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
+1. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
+2. Pipes between programs (`primes 100 | wc`).

@@ -95,6 +95,10 @@ void task_finish(struct task *t, int code)
     if (t->state != TASK_DEAD) {
         t->state = TASK_DEAD;
         keyboard_forget(t);
+        /* Tasks that would wake t when they end now wake t's waiter. */
+        for (struct task *x = t->next; x != t; x = x->next)
+            if (x->waiter == t)
+                x->waiter = t->waiter;
         if (t->wait) {
             t->wait->code = code;
             t->wait->done = 1;

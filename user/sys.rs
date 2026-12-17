@@ -24,6 +24,8 @@ const SBRK: u32 = 7;
 const READ_FILE: u32 = 8;
 const WRITE_FILE: u32 = 9;
 const APPEND_FILE: u32 = 10;
+const SPAWN: u32 = 11;
+const WAIT: u32 = 12;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -127,6 +129,19 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
 
 pub fn append_file(path: &str, data: &[u8]) -> bool {
     with_path(path, |p| syscall(APPEND_FILE, p, data.as_ptr() as u32, data.len() as u32)).map_or(false, |n| n >= 0)
+}
+
+/// Starts another program, e.g. `spawn("primes 1000")`, from /bin or a
+/// path. It runs alongside this one. Returns its process id.
+pub fn spawn(command: &str) -> Option<u32> {
+    let pid = syscall(SPAWN, command.as_ptr() as u32, command.len() as u32, 0);
+    if pid < 0 { None } else { Some(pid as u32) }
+}
+
+/// Waits for a program this one started and returns its exit code
+/// (negative if it crashed). Each child can be waited for once.
+pub fn wait(pid: u32) -> i32 {
+    syscall(WAIT, pid, 0, 0)
 }
 
 /// Parses an optionally negative decimal number.

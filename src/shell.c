@@ -238,7 +238,19 @@ static void read_line(char *line)
     draft[0] = 0;
 
     for (;;) {
-        int key = keyboard_getkey();
+        int key = keyboard_getkey_or(process_has_news);
+        if (key < 0) {
+            /* A background program ended or wants the keyboard. Unless
+               something already printed below the prompt, finish its line. */
+            if (console_output_count() == seen)
+                console_set_column(e.base + e.length);
+            if (console_column())
+                console_putc('\n');
+            process_report();
+            reprint(&e);
+            seen = console_output_count();
+            continue;
+        }
         if (console_output_count() != seen) {
             /* Another task printed while we waited: start a fresh prompt
                below its output. */
@@ -335,16 +347,18 @@ struct parsed {
     char *argv[ARG_MAX];
     char *redirect; /* file name after > or >>, or 0 */
     int append;
+    int background; /* ends with & */
 };
 
 /* Splits `line` into words in `storage`. Double quotes group words, a
-   backslash escapes the next character, and an unquoted > or >> sends the
-   output to a file. */
+   backslash escapes the next character, an unquoted > or >> sends the
+   output to a file, and a final & runs a program in the background. */
 static const char *parse(const char *line, char *storage, struct parsed *p)
 {
     p->argc = 0;
     p->redirect = 0;
     p->append = 0;
+    p->background = 0;
     char *out = storage;
     int expect_file = 0;
 
@@ -353,6 +367,13 @@ static const char *parse(const char *line, char *storage, struct parsed *p)
             ++c;
         if (!*c)
             break;
+        if (p->background)
+            return "& must come at the end";
+        if (*c == '&') {
+            p->background = 1;
+            ++c;
+            continue;
+        }
         if (*c == '>') {
             if (p->redirect || expect_file)
                 return "only one > or >> is allowed";
@@ -363,7 +384,7 @@ static const char *parse(const char *line, char *storage, struct parsed *p)
         }
         char *word = out;
         int quoted = 0;
-        while (*c && (quoted || (*c != ' ' && *c != '>'))) {
+        while (*c && (quoted || (*c != ' ' && *c != '>' && *c != '&'))) {
             if (*c == '"') {
                 quoted = !quoted;
             } else if (*c == '\\' && c[1]) {
@@ -436,16 +457,19 @@ static void save_output(const struct parsed *p, struct capture *cap)
 /* ---- running commands ------------------------------------------------- */
 
 /* Anything that is not a built-in command runs as a program from /bin. */
-static void run_program(int argc, char **argv)
+static void run_program(struct parsed *p)
 {
-    int code = process_run(shell_cwd, argv[0], argc, argv);
+    struct process_options options = {p->redirect, p->append, p->background};
+    int code = process_run(shell_cwd, p->argc, p->argv, &options);
     if (code == PROCESS_BAD_FILE)
-        kprintf("%s: not a Yiadom program (expected a 32-bit ELF executable)\n", argv[0]);
+        kprintf("%s: not a Yiadom program (expected a 32-bit ELF executable)\n", p->argv[0]);
     else if (code == PROCESS_NO_MEMORY)
-        kprintf("%s: not enough memory to start\n", argv[0]);
+        kprintf("%s: not enough memory to start\n", p->argv[0]);
+    else if (code == PROCESS_TOO_MANY)
+        kprintf("%s: too many programs running (see 'jobs')\n", p->argv[0]);
+    else if (code == PROCESS_BAD_OUTPUT)
+        kprintf("%s: cannot write to that file\n", p->redirect);
 }
-
-static const struct command program_command = {"", "", "", "", run_program};
 
 static void run_line(const char *line)
 {
@@ -459,12 +483,19 @@ static void run_line(const char *line)
     if (!p.argc)
         return;
 
-    const struct command *command = &program_command;
+    const struct command *command = 0;
     for (unsigned i = 0; i < shell_command_count; ++i)
         if (!strcmp(p.argv[0], shell_commands[i].name))
             command = &shell_commands[i];
-    if (command == &program_command && !process_find(shell_cwd, p.argv[0])) {
-        kprintf("%s: command not found (type 'help')\n", p.argv[0]);
+    if (!command) {
+        if (process_find(shell_cwd, p.argv[0]))
+            run_program(&p);
+        else
+            kprintf("%s: command not found (type 'help')\n", p.argv[0]);
+        return;
+    }
+    if (p.background) {
+        kprintf("%s: only programs can run in the background\n", p.argv[0]);
         return;
     }
 
@@ -493,6 +524,7 @@ void shell_run(void)
 
     char line[LINE_MAX];
     for (;;) {
+        process_report();
         read_line(line);
         if (line[0]) {
             history_add(line);

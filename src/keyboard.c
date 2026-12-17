@@ -118,8 +118,18 @@ void keyboard_init(void)
 
 int keyboard_getkey(void)
 {
+    return keyboard_getkey_or(0);
+}
+
+int keyboard_getkey_or(int (*stop)(void))
+{
     uint32_t flags = irq_save();
     while (head == tail) {
+        if (stop && stop()) {
+            waiter = 0;
+            irq_restore(flags);
+            return -1;
+        }
         waiter = task_current();
         task_block();
     }
