@@ -618,6 +618,11 @@ void fs_init(void)
     fs_create(0, "/tmp", 1, 0);
     add_file("/etc/motd", "Welcome to Yiadom OS. Your files are saved to disk.\n");
     add_file("/etc/version", "Yiadom OS 0.3\n");
+    add_file("/etc/startup",
+             "# Yiadom OS runs these commands at every boot (like: sh /etc/startup).\n"
+             "# Edit with: vi /etc/startup. For example:\n"
+             "# set name friend\n"
+             "# echo Hello, $name!\n");
     add_file("/home/readme.txt",
              "Try these:\n"
              "  ls /            list the top folder\n"

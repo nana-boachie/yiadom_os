@@ -77,6 +77,13 @@ void strlcopy(char *dest, const char *src, size_t size)
     dest[i] = 0;
 }
 
+void strlcat(char *dest, const char *src, size_t size)
+{
+    size_t length = strlen(dest);
+    if (length < size)
+        strlcopy(dest + length, src, size - length);
+}
+
 char *strchr(const char *text, int c)
 {
     for (;; ++text) {

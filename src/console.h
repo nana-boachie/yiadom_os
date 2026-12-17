@@ -20,6 +20,12 @@ void console_set_column(unsigned column);
    The shell uses this for "command > file". */
 typedef void (*console_capture_fn)(char c, void *context);
 void console_capture(console_capture_fn function, void *context);
+/* For foreground programs run by a captured built-in (sh script > file):
+   captures `c` and returns 1 if a capture is on, else returns 0. */
+int console_capture_putc(char c);
+int console_capturing(void);
+/* The current capture, to put it back after a nested one. */
+void console_capture_get(console_capture_fn *function, void **context);
 
 /* Draws text on the current row starting at `start`, then puts the cursor
    at `cursor`. Screen only: no serial mirror, no wrapping, no scrolling.

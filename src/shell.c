@@ -533,7 +533,12 @@ static void drain(struct pipe *pipe, struct capture *cap)
         cap->failed = 1;
 }
 
-static void run_parsed(struct parsed *p, const struct fs_node *input)
+/* What the last built-in reported (sh and exit set it). */
+static int builtin_status;
+
+/* Runs a parsed line; returns its status: the last program's exit code,
+   or the built-in's. */
+static int run_parsed(struct parsed *p, const struct fs_node *input)
 {
     int last = p->count - 1, programs = 0;
     for (int i = 0; i < p->count; ++i)
@@ -583,7 +588,7 @@ static void run_parsed(struct parsed *p, const struct fs_node *input)
             process_group_cancel(group);
         let_go_all(&e);
         pipe_close(first, 0);
-        return;
+        return 126;
     }
 
     /* Keep only the ends a built-in uses: reading what a program sends
@@ -598,8 +603,9 @@ static void run_parsed(struct parsed *p, const struct fs_node *input)
     if (group)
         process_group_start(group, p->background);
     if (p->background)
-        return;
+        return 0;
 
+    int status = 0;
     struct capture in = {0, 0, 0, 0}, out = {0, 0, 0, 0};
     for (int i = 0; i < p->count; ++i) {
         struct stage *s = &p->stages[i];
@@ -620,13 +626,22 @@ static void run_parsed(struct parsed *p, const struct fs_node *input)
             memset(&out, 0, sizeof out);
         }
 
+        builtin_status = 0;
         if (i == last && !p->redirect) {
             s->command->run(s->argc, s->argv);
         } else {
+            /* Capture it, and the programs it starts (sh); put back any
+               capture this line itself runs inside. */
+            console_capture_fn outer;
+            void *outer_context;
+            console_capture_get(&outer, &outer_context);
+            uint32_t from = process_capture_from(process_next_group());
             console_capture(capture_char, &out);
             s->command->run(s->argc, s->argv);
-            console_capture(0, 0);
+            console_capture(outer, outer_context);
+            process_capture_from(from);
         }
+        status = builtin_status;
         if (i == last && p->redirect)
             save_output(p->redirect, p->append, &out);
         if (i < last && !p->stages[i + 1].command) {
@@ -639,23 +654,143 @@ static void run_parsed(struct parsed *p, const struct fs_node *input)
     kfree(in.data);
     kfree(out.data);
     let_go_all(&e); /* after Ctrl+C: the ends nobody got to */
-    if (group)
-        process_group_wait(group);
+    if (group) {
+        int code = process_group_wait(group);
+        if (!p->stages[last].command)
+            status = code;
+    }
+    return status;
 }
 
-static void run_line(const char *line)
+/* ---- variables --------------------------------------------------------- */
+
+enum { MAX_VARS = 16, VAR_NAME = 16, VAR_VALUE = 64, EXPANDED_MAX = 256 };
+
+static struct { char name[VAR_NAME]; char value[VAR_VALUE]; } vars[MAX_VARS];
+static int last_status;      /* $? */
+static int script_argc;      /* $0..$9 inside a script */
+static char **script_argv;
+
+static int name_char(char c, int first)
 {
-    static char storage[LINE_MAX * 2];
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (!first && c >= '0' && c <= '9');
+}
+
+static int find_var(const char *name, size_t length)
+{
+    for (int i = 0; i < MAX_VARS; ++i)
+        if (vars[i].name[0] && strlen(vars[i].name) == length && !strncmp(vars[i].name, name, length))
+            return i;
+    return -1;
+}
+
+/* Replaces $name, $0..$9 and $? in `in`. 0 if the result doesn't fit. */
+static int expand(const char *in, char *out, size_t size)
+{
+    size_t n = 0;
+    char number[12];
+    for (const char *c = in; *c;) {
+        const char *value;
+        if (*c == '\\' && c[1]) { /* keep escapes for the parser: \$ stays */
+            if (n + 2 >= size)
+                return 0;
+            out[n++] = *c++;
+            out[n++] = *c++;
+            continue;
+        }
+        if (*c == '$' && c[1] == '?') {
+            ksnprintf(number, sizeof number, "%d", last_status);
+            value = number;
+            c += 2;
+        } else if (*c == '$' && c[1] >= '0' && c[1] <= '9') {
+            int i = c[1] - '0';
+            value = i < script_argc ? script_argv[i] : "";
+            c += 2;
+        } else if (*c == '$' && name_char(c[1], 1)) {
+            const char *start = ++c;
+            while (name_char(*c, 0))
+                ++c;
+            int i = find_var(start, (size_t)(c - start));
+            value = i < 0 ? "" : vars[i].value;
+        } else {
+            if (n + 1 >= size)
+                return 0;
+            out[n++] = *c++;
+            continue;
+        }
+        size_t length = strlen(value);
+        if (n + length >= size)
+            return 0;
+        memcpy(out + n, value, length);
+        n += length;
+    }
+    out[n] = 0;
+    return 1;
+}
+
+void shell_cmd_set(int argc, char **argv)
+{
+    if (argc < 2) {
+        for (int i = 0; i < MAX_VARS; ++i)
+            if (vars[i].name[0])
+                kprintf("%s=%s\n", vars[i].name, vars[i].value);
+        return;
+    }
+    const char *name = argv[1];
+    size_t length = strlen(name);
+    int valid = length < VAR_NAME && name_char(name[0], 1);
+    for (size_t i = 1; i < length; ++i)
+        valid &= name_char(name[i], 0);
+    if (!valid) {
+        kprintf("set: %s: names are letters, digits and _ (up to 15)\n", name);
+        builtin_status = 1;
+        return;
+    }
+    int slot = find_var(name, length);
+    if (argc == 2) { /* set name: forget it */
+        if (slot >= 0)
+            vars[slot].name[0] = 0;
+        return;
+    }
+    for (int i = 0; slot < 0 && i < MAX_VARS; ++i)
+        if (!vars[i].name[0])
+            slot = i;
+    if (slot < 0) {
+        kprintf("set: no room for more variables (at most %d)\n", MAX_VARS);
+        builtin_status = 1;
+        return;
+    }
+    strlcopy(vars[slot].name, name, VAR_NAME);
+    vars[slot].value[0] = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (i > 2)
+            strlcat(vars[slot].value, " ", VAR_VALUE);
+        strlcat(vars[slot].value, argv[i], VAR_VALUE);
+    }
+}
+
+/* ---- running a line ---------------------------------------------------- */
+
+static int run_line(const char *raw)
+{
+    char line[EXPANDED_MAX];
+    char storage[EXPANDED_MAX * 2]; /* not static: scripts run lines inside lines */
     struct parsed p;
+    if (!expand(raw, line, sizeof line)) {
+        kprintf("line too long after replacing $ variables\n");
+        return 2;
+    }
     const char *error = parse(line, storage, &p);
     if (error) {
         kprintf("%s\n", error);
-        return;
+        return 2;
     }
     if (!p.stages[0].argc) {
-        if (p.input || p.redirect || p.background)
+        if (p.input || p.redirect || p.background) {
             kprintf("missing command\n");
-        return;
+            return 2;
+        }
+        return last_status;
     }
 
     int builtins = 0;
@@ -666,7 +801,7 @@ static void run_line(const char *line)
                 s->command = &shell_commands[j];
         if (!s->command && !process_find(shell_cwd, s->argv[0])) {
             kprintf("%s: command not found (type 'help')\n", s->argv[0]);
-            return;
+            return 127;
         }
         builtins += s->command != 0;
     }
@@ -675,17 +810,110 @@ static void run_line(const char *line)
             kprintf("%s: only programs can run in the background\n", p.stages[0].argv[0]);
         else
             kprintf("built-in commands can't be part of a background line\n");
-        return;
+        return 2;
     }
     const struct fs_node *input = 0;
     if (p.input) {
         input = fs_lookup(shell_cwd, p.input);
         if (!input || input->is_dir) {
             kprintf("%s: %s\n", p.input, fs_error(input ? FS_IS_DIR : FS_NOT_FOUND));
-            return;
+            return 1;
         }
     }
-    run_parsed(&p, input);
+    return run_parsed(&p, input);
+}
+
+/* ---- scripts ----------------------------------------------------------- */
+
+enum { MAX_DEPTH = 4 };
+static int script_depth;
+static int script_exit; /* exit was run: leave the script */
+
+void shell_cmd_exit(int argc, char **argv)
+{
+    if (!script_depth) {
+        kprintf("exit: only works in a script (shutdown powers off)\n");
+        builtin_status = 1;
+        return;
+    }
+    script_exit = 1;
+    int code = 0, negative = argc > 1 && argv[1][0] == '-';
+    for (const char *c = argc > 1 ? argv[1] + negative : ""; *c >= '0' && *c <= '9'; ++c)
+        code = code * 10 + (*c - '0');
+    builtin_status = argc > 1 ? (negative ? -code : code) : last_status;
+}
+
+/* sh file [args]: runs each line of a file as if typed. # starts a
+   comment line; $1..$9 are the arguments; it stops at exit or Ctrl+C. */
+void shell_cmd_sh(int argc, char **argv)
+{
+    if (argc < 2) {
+        kprintf("usage: sh file [arguments...]\n");
+        builtin_status = 2;
+        return;
+    }
+    if (script_depth == MAX_DEPTH) {
+        kprintf("sh: scripts nested more than %d deep\n", MAX_DEPTH);
+        builtin_status = 2;
+        return;
+    }
+    struct fs_node *file = fs_lookup(shell_cwd, argv[1]);
+    if (!file || file->is_dir) {
+        kprintf("sh: %s: %s\n", argv[1], fs_error(file ? FS_IS_DIR : FS_NOT_FOUND));
+        builtin_status = 1;
+        return;
+    }
+    /* A copy: the script may change its own file while it runs. */
+    char *text = kmalloc(file->size + 1);
+    if (!text) {
+        kprintf("sh: not enough memory\n");
+        builtin_status = 1;
+        return;
+    }
+    memcpy(text, file->data, file->size);
+    text[file->size] = 0;
+
+    int saved_argc = script_argc;
+    char **saved_argv = script_argv;
+    script_argc = argc - 1;
+    script_argv = argv + 1;
+    ++script_depth;
+    int status = 0;
+    unsigned number = 0;
+    for (char *at = text; *at && !script_exit;) {
+        char *end = at;
+        while (*end && *end != '\n')
+            ++end;
+        char *next = *end ? end + 1 : end;
+        *end = 0;
+        ++number;
+        if (end > at && end[-1] == '\r')
+            end[-1] = 0;
+        while (*at == ' ' || *at == '\t')
+            ++at;
+        if (*at && *at != '#') {
+            if (strlen(at) >= LINE_MAX) {
+                kprintf("sh: %s line %u is too long\n", argv[1], number);
+            } else {
+                status = last_status = run_line(at);
+                process_report();
+                if (status == 130) {
+                    kprintf("sh: %s stopped\n", argv[1]);
+                    break;
+                }
+            }
+        }
+        at = next;
+    }
+    if (script_exit) {
+        status = builtin_status;
+        script_exit = 0;
+    }
+    --script_depth;
+    script_argc = saved_argc;
+    script_argv = saved_argv;
+    kfree(text);
+    builtin_status = status;
 }
 
 void shell_run(void)
@@ -696,6 +924,10 @@ void shell_run(void)
     fs_keep(shell_cwd);
     commands_start_background();
     commands_print_banner();
+    if (fs_lookup(0, "/etc/startup")) {
+        char *startup[] = {"sh", "/etc/startup"};
+        shell_cmd_sh(2, startup);
+    }
 
     char line[LINE_MAX];
     for (;;) {
@@ -703,7 +935,7 @@ void shell_run(void)
         read_line(line);
         if (line[0]) {
             history_add(line);
-            run_line(line);
+            last_status = run_line(line);
         }
     }
 }

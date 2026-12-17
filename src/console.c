@@ -133,6 +133,26 @@ void console_set_column(unsigned new_column)
     irq_restore(flags);
 }
 
+void console_capture_get(console_capture_fn *function, void **context)
+{
+    *function = capture;
+    *context = capture_context;
+}
+
+int console_capturing(void)
+{
+    return capture != 0;
+}
+
+int console_capture_putc(char c)
+{
+    console_capture_fn function = capture;
+    if (!function)
+        return 0;
+    function(c, capture_context);
+    return 1;
+}
+
 void console_capture(console_capture_fn function, void *context)
 {
     uint32_t flags = irq_save();

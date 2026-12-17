@@ -417,9 +417,23 @@ static int kill_group(uint32_t g, int code)
     return any;
 }
 
+static uint32_t capture_from = 0xFFFFFFFF;
+
 uint32_t process_group_new(void)
 {
     return ++last_group;
+}
+
+uint32_t process_next_group(void)
+{
+    return last_group + 1;
+}
+
+uint32_t process_capture_from(uint32_t group)
+{
+    uint32_t old = capture_from;
+    capture_from = group;
+    return old;
 }
 
 int process_add(uint32_t g, struct fs_node *cwd, int argc, char **argv, struct pipe *in,
@@ -897,10 +911,11 @@ static int write_output(struct process *me, const char *data, uint32_t length)
     if (me->pipe_out)
         return pipe_write(me->pipe_out, data, length) >= 0;
     struct process *owner = output_owner(me);
+    int captured = !owner && in_foreground(me) && me->group >= capture_from;
     for (uint32_t i = 0; i < length; ++i) {
         if (owner)
             collect(owner, data[i]);
-        else
+        else if (!captured || !console_capture_putc(data[i]))
             console_putc(data[i]);
     }
     return 1;
@@ -1132,7 +1147,7 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         result = path_call(me, frame->eax, a, b);
         break;
     case SYS_COLOR: /* only when writing to the screen */
-        if (!me->pipe_out && !output_owner(me))
+        if (!me->pipe_out && !output_owner(me) && !(console_capturing() && me->group >= capture_from))
             console_set_color((uint8_t)a);
         result = 0;
         break;

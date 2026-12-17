@@ -25,6 +25,11 @@ void process_group_cancel(uint32_t group); /* undo after an error */
 int process_group_start(uint32_t group, int background); /* job number if background */
 int process_group_wait(uint32_t group); /* waits in front; the last program's exit code */
 int process_group_interrupted(uint32_t group); /* stopped by Ctrl+C */
+/* While the shell captures a built-in's output (sh script > file), the
+   foreground programs of groups from `group` on are captured too.
+   Returns the previous setting, to restore afterwards. */
+uint32_t process_capture_from(uint32_t group);
+uint32_t process_next_group(void);
 
 /* Called by task_finish for every task that ends. */
 struct task;

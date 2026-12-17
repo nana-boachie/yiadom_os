@@ -542,6 +542,9 @@ const struct command shell_commands[] = {
     {"help", "Shell", "help [command]", "List commands or explain one.", cmd_help},
     {"clear", "Shell", "clear", "Clear the screen (also Ctrl+L).", cmd_clear},
     {"history", "Shell", "history", "Show recent commands (Up/Down recall them).", cmd_history},
+    {"sh", "Shell", "sh file [args...]", "Run a script: each line as if typed. # comments, $1..$9 arguments, $? the last status, exit [n] leaves it. /etc/startup runs at boot.", shell_cmd_sh},
+    {"set", "Shell", "set [name [value...]]", "Set a variable, used as $name; 'set name' removes it, 'set' lists them.", shell_cmd_set},
+    {"exit", "Shell", "exit [status]", "Leave the running script.", shell_cmd_exit},
 };
 const unsigned shell_command_count = sizeof shell_commands / sizeof shell_commands[0];
 

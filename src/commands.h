@@ -22,6 +22,11 @@ unsigned shell_history_size(void);
 const char *shell_history_get(unsigned index); /* 0 = oldest kept */
 unsigned shell_history_first_number(void);
 
+/* Built-ins that live in shell.c (they need its variables and lines). */
+void shell_cmd_sh(int argc, char **argv);
+void shell_cmd_set(int argc, char **argv);
+void shell_cmd_exit(int argc, char **argv);
+
 void commands_start_background(void);
 void commands_print_banner(void);
 

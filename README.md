@@ -102,6 +102,12 @@ clock, uptime, task count and free memory.
   quotes, `>` / `>>` to save any command's output to a file, `<` to read
   one, and `|` pipes. Output
   from background tasks never garbles the line you are typing.
+- **Scripts**: `sh file [args]` runs a file of commands as if typed: `#`
+  comment lines, `$1`..`$9` for its arguments (`$0` the script), `$?` for
+  the last status, `exit [n]` to leave early; Ctrl+C stops it. `set name
+  value` makes `$name` (`\$` for a plain `$`). `/etc/startup` runs at every
+  boot; new disks get one with examples. A script's output can go to a file
+  or a pipe like any command's (`sh build.sh > log.txt`).
 - **Files**: an in-memory filesystem with `/home`, `/etc` and `/tmp`, saved
   to disk. The shell starts in `/home`. Programs open files and folders by
   handle (up to 32 each); a file that is open can't be deleted.
@@ -117,7 +123,7 @@ clock, uptime, task count and free memory.
 | Files | `cd`, `pwd`, `vi` (the other file commands are programs, below) |
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
 | System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
-| Shell | `help [command]` (programs too), `clear`, `history` |
+| Shell | `help [command]` (programs too), `clear`, `history`, `sh file [args]`, `set [name [value]]`, `exit [status]` |
 | Programs | `jobs`, `fg [job]`, `kill %job`, plus every program in `/bin` |
 
 Examples:
@@ -371,13 +377,12 @@ physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
 filesystem saved to disk, the real-time clock, an interactive shell, vi,
 Rust programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
-handles (`ls`, `cat` and the other file tools are programs).
+handles (`ls`, `cat` and the other file tools are programs), and scripts.
 
 Next:
 
-1. Shell scripts: run a file of commands, and `/etc/startup` at boot.
-2. Programs that know the date and can change folder.
-3. A PS/2 mouse driver, the last piece before a graphical interface.
-4. Graphics mode and windows.
-5. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. Programs that know the date and can change folder.
+2. A PS/2 mouse driver, the last piece before a graphical interface.
+3. Graphics mode and windows.
+4. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick).
