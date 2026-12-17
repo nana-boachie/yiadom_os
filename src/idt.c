@@ -64,6 +64,7 @@ void irq_install(unsigned irq, irq_handler_t handler)
 static void panic_header(void)
 {
     __asm__ volatile("cli");
+    console_capture(0, 0); /* a panic always reaches the screen */
     console_set_color(0x4F);
     kprintf("\n *** KERNEL PANIC in task '%s' *** \n", task_current_name());
 }

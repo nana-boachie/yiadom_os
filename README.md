@@ -18,8 +18,8 @@ image. Close QEMU to stop.
 
 ## What it does now
 
-Booting prints a checklist, then opens a shell. Row 0 is a status bar showing
-uptime, task count and free memory.
+Booting prints a checklist, then opens a shell. Row 0 is a status bar showing the
+clock, uptime, task count and free memory.
 
 - **CPU setup**: its own GDT and IDT. Every CPU exception stops the system
   with a panic screen naming the exception, the task, the registers and, for
@@ -36,10 +36,30 @@ uptime, task count and free memory.
   CPU instead of spinning.
 - **Output**: `kprintf` and `ksnprintf`; everything on screen is mirrored to
   the COM1 serial port.
+- **Shell**: a line editor (Left/Right, Home/End, Delete, Ctrl+A/E/U),
+  Up/Down history, Tab completion for commands and file names, double
+  quotes, and `>` / `>>` to save any command's output to a file. Output
+  from background tasks never garbles the line you are typing.
+- **Files**: an in-memory filesystem (lost on reboot) with `/home`, `/etc`
+  and `/tmp`. The shell starts in `/home`.
+- **Clock**: the CMOS real-time clock drives `date` and the status bar.
 
-Shell commands: `help`, `clear` (Ctrl+L), `echo`, `uptime`, `mem`, `ps`,
-`spawn [counter|spinner]`, `kill <id>`, `sleep <ms>`, `color <0xBF>`,
-`heaptest`, `history`, `crash [null]`, `reboot`, `shutdown`.
+| Group | Commands |
+| --- | --- |
+| Files | `ls`, `cd`, `pwd`, `mkdir [-p]`, `touch`, `cat`, `write`, `rm [-r]`, `mv`, `cp`, `tree`, `wc` |
+| Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
+| System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
+| Shell | `help [command]`, `clear`, `echo`, `history` |
+
+Examples:
+
+```text
+echo "hello   world" > note.txt
+ls /etc >> note.txt
+mkdir -p projects/os
+cp note.txt projects/os
+calc (0xFF + 1) * 3
+```
 
 To see the serial log in the terminal, run QEMU yourself with
 `-serial stdio`:
@@ -63,7 +83,11 @@ enables SSE, so those instructions fault as "Invalid opcode".
 | `task.c` | Tasks and the scheduler |
 | `console.c`, `serial.c`, `kprintf.c` | Text output |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
-| `shell.c`, `kernel.c` | Shell commands and boot sequence |
+| `fs.c` | In-memory filesystem |
+| `rtc.c`, `cpu.c`, `calc.c` | Real-time clock, CPUID, expression parser |
+| `shell.c` | Line editor, completion, parsing, `>` redirection |
+| `commands.c` | Every shell command |
+| `kernel.c` | Boot sequence |
 
 ## Early lessons
 
@@ -158,11 +182,13 @@ Experiments:
 ## Roadmap
 
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
-physical memory, paging, kernel heap, preemptive kernel tasks.
+physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
+filesystem, the real-time clock, and an interactive shell.
 
 Next:
 
-1. User processes: separate page directories, ring 3, a TSS, and system calls
+1. A small text editor for files.
+2. User processes: separate page directories, ring 3, a TSS, and system calls
    through `int 0x80`.
-2. A RAM disk and a simple filesystem, then loading programs from it.
-3. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
+3. Save files to a disk image, then load programs from it.
+4. Boot from a disk image with GRUB instead of QEMU's `-kernel`.

@@ -1,0 +1,41 @@
+#ifndef YIADOM_FS_H
+#define YIADOM_FS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* An in-memory tree of folders and files. Everything is lost on reboot. */
+enum { FS_NAME_MAX = 32, FS_PATH_MAX = 256 };
+
+struct fs_node {
+    char name[FS_NAME_MAX];
+    int is_dir;
+    struct fs_node *parent;
+    struct fs_node *children; /* folders: first child, sorted by name */
+    struct fs_node *next;     /* next sibling */
+    char *data;               /* files: contents (not NUL-terminated) */
+    uint32_t size, capacity;
+};
+
+enum fs_result {
+    FS_OK, FS_NOT_FOUND, FS_EXISTS, FS_NOT_DIR, FS_IS_DIR, FS_NOT_EMPTY,
+    FS_BAD_NAME, FS_NO_MEMORY, FS_BUSY, FS_INTO_ITSELF,
+};
+
+void fs_init(void);
+struct fs_node *fs_root(void);
+const char *fs_error(int result);
+
+/* Paths may be absolute ("/home/a") or relative to `cwd` ("../a").
+   "." and ".." work everywhere. */
+struct fs_node *fs_lookup(struct fs_node *cwd, const char *path);
+int fs_create(struct fs_node *cwd, const char *path, int is_dir, struct fs_node **created);
+int fs_remove(struct fs_node *cwd, const char *path, int recursive);
+int fs_move(struct fs_node *cwd, const char *from, const char *to);
+int fs_copy(struct fs_node *cwd, const char *from, const char *to);
+int fs_write(struct fs_node *file, const char *data, uint32_t length, int append);
+void fs_path(const struct fs_node *node, char *out, size_t size);
+/* Totals for files and folders below `node`, including itself. */
+void fs_usage(const struct fs_node *node, uint32_t *files, uint32_t *dirs, uint32_t *bytes);
+
+#endif

@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "console.h"
+#include "fs.h"
 #include "gdt.h"
 #include "idt.h"
 #include "keyboard.h"
@@ -42,7 +43,11 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
         strlcopy(loader, (const char *)info->boot_loader_name, sizeof loader);
 
     console_set_color(0x0B);
-    kprintf("Yiadom OS - a small 32-bit x86 kernel written in C\n\n");
+    kprintf("  __   ___           _                    ___  ____\n"
+            "  \\ \\ / (_) __ _  __| | ___  _ __ ___    / _ \\/ ___|\n"
+            "   \\ V /| |/ _` |/ _` |/ _ \\| '_ ` _ \\  | | | \\___ \\\n"
+            "    | | | | (_| | (_| | (_) | | | | | | | |_| |___) |\n"
+            "    |_| |_|\\__,_|\\__,_|\\___/|_| |_| |_|  \\___/|____/\n\n");
     console_set_color(0x07);
 
     gdt_init();
@@ -56,6 +61,8 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     paging_init();
     ok("Paging on; page 0 unmapped to catch null pointers");
 
+    fs_init();
+    ok("In-memory filesystem");
     tasks_init();
     ok("Scheduler and idle task");
     timer_init();
@@ -64,7 +71,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     ok("Timer (100 Hz) and keyboard interrupts");
 
     if (loader[0])
-        kprintf("\nBooted by %s.\n", loader);
-    kprintf("Type 'help' for a list of commands.\n\n");
+        kprintf("  Booted by %s.\n", loader);
+    kprintf("\n");
     shell_run();
 }

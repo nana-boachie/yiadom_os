@@ -1,353 +1,484 @@
 #include "shell.h"
+#include "commands.h"
 #include "console.h"
+#include "fs.h"
 #include "heap.h"
-#include "io.h"
 #include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
-#include "pmm.h"
-#include "task.h"
-#include "timer.h"
+#include "serial.h"
 
-enum { LINE_MAX = 128, ARG_MAX = 8, HISTORY = 8 };
+enum {
+    LINE_MAX = 128, ARG_MAX = 16, HISTORY = 16, MAX_MATCHES = 64,
+    PROMPT_COLOR = 0x0A, PATH_COLOR = 0x0B, SCREEN_WIDTH = 80,
+};
+
+struct fs_node *shell_cwd;
+
+/* ---- history ---------------------------------------------------------- */
 
 static char history[HISTORY][LINE_MAX];
-static unsigned history_count;
+static unsigned history_total; /* commands ever entered */
 
-/* ---- helpers ---------------------------------------------------------- */
-
-static int parse_number(const char *text, uint32_t *out)
+unsigned shell_history_size(void)
 {
-    uint32_t value = 0, base = 10;
-    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
-        base = 16;
-        text += 2;
+    return history_total < HISTORY ? history_total : HISTORY;
+}
+
+unsigned shell_history_first_number(void)
+{
+    return history_total - shell_history_size() + 1;
+}
+
+const char *shell_history_get(unsigned index)
+{
+    return history[(history_total - shell_history_size() + index) % HISTORY];
+}
+
+static void history_add(const char *line)
+{
+    if (history_total && !strcmp(shell_history_get(shell_history_size() - 1), line))
+        return;
+    strlcopy(history[history_total % HISTORY], line, LINE_MAX);
+    ++history_total;
+}
+
+/* ---- prompt and line editor ------------------------------------------- */
+
+static void print_prompt(void)
+{
+    char path[FS_PATH_MAX];
+    fs_path(shell_cwd, path, sizeof path);
+    const char *shown = path;
+    size_t length = strlen(path);
+    if (length > 40)
+        shown = path + length - 37;
+
+    uint8_t saved = console_get_color();
+    console_set_color(PROMPT_COLOR);
+    console_write("yiadom:");
+    console_set_color(PATH_COLOR);
+    if (shown != path)
+        console_write("...");
+    console_write(shown);
+    console_set_color(PROMPT_COLOR);
+    console_write("> ");
+    console_set_color(saved);
+}
+
+struct editor {
+    char *line;
+    unsigned length, cursor, max, base;
+};
+
+static void redraw(struct editor *e, unsigned old_length)
+{
+    char text[SCREEN_WIDTH + 1];
+    unsigned n = 0;
+    for (unsigned i = 0; i < e->length && n < SCREEN_WIDTH; ++i)
+        text[n++] = e->line[i];
+    for (unsigned i = e->length; i < old_length && n < SCREEN_WIDTH; ++i)
+        text[n++] = ' ';
+    text[n] = 0;
+    console_draw(e->base, text, e->base + e->cursor);
+}
+
+static void replace_line(struct editor *e, const char *text)
+{
+    unsigned old = e->length;
+    strlcopy(e->line, text, e->max + 1);
+    e->length = e->cursor = (unsigned)strlen(e->line);
+    redraw(e, old);
+}
+
+static void insert_text(struct editor *e, const char *text, unsigned count)
+{
+    if (e->length + count > e->max)
+        count = e->max - e->length;
+    if (!count)
+        return;
+    memmove(e->line + e->cursor + count, e->line + e->cursor, e->length - e->cursor);
+    memcpy(e->line + e->cursor, text, count);
+    e->length += count;
+    e->cursor += count;
+    redraw(e, e->length - count);
+}
+
+static void delete_at(struct editor *e, unsigned at)
+{
+    memmove(e->line + at, e->line + at + 1, e->length - at - 1);
+    --e->length;
+    redraw(e, e->length + 1);
+}
+
+/* Prints the prompt again with the current text, after output such as a
+   list of completions. */
+static void reprint(struct editor *e)
+{
+    print_prompt();
+    e->base = console_column();
+    e->max = SCREEN_WIDTH - 1 - e->base;
+    if (e->max > LINE_MAX - 1)
+        e->max = LINE_MAX - 1;
+    if (e->length > e->max)
+        e->length = e->max;
+    if (e->cursor > e->length)
+        e->cursor = e->length;
+    redraw(e, 0);
+}
+
+/* ---- tab completion --------------------------------------------------- */
+
+struct matches {
+    char names[MAX_MATCHES][FS_NAME_MAX + 1];
+    unsigned count;
+};
+
+static void add_match(struct matches *m, const char *name, int folder)
+{
+    if (m->count == MAX_MATCHES)
+        return;
+    strlcopy(m->names[m->count], name, FS_NAME_MAX);
+    if (folder) {
+        size_t n = strlen(m->names[m->count]);
+        m->names[m->count][n] = '/';
+        m->names[m->count][n + 1] = 0;
     }
-    if (!*text)
-        return 0;
-    for (; *text; ++text) {
-        uint32_t digit;
-        if (*text >= '0' && *text <= '9')
-            digit = (uint32_t)(*text - '0');
-        else if (base == 16 && *text >= 'a' && *text <= 'f')
-            digit = (uint32_t)(*text - 'a' + 10);
-        else if (base == 16 && *text >= 'A' && *text <= 'F')
-            digit = (uint32_t)(*text - 'A' + 10);
-        else
-            return 0;
-        value = value * base + digit;
+    ++m->count;
+}
+
+static void complete(struct editor *e)
+{
+    unsigned start = e->cursor;
+    while (start > 0 && e->line[start - 1] != ' ')
+        --start;
+    int first_word = 1;
+    for (unsigned i = 0; i < start; ++i)
+        if (e->line[i] != ' ')
+            first_word = 0;
+
+    char word[LINE_MAX];
+    memcpy(word, e->line + start, e->cursor - start);
+    word[e->cursor - start] = 0;
+
+    static struct matches m; /* large: keep it off the task stack */
+    m.count = 0;
+    const char *prefix = word;
+
+    if (first_word) {
+        for (unsigned i = 0; i < shell_command_count; ++i)
+            if (!strncmp(shell_commands[i].name, word, strlen(word)))
+                add_match(&m, shell_commands[i].name, 0);
+    } else {
+        char *slash = 0;
+        for (char *p = word; *p; ++p)
+            if (*p == '/')
+                slash = p;
+        struct fs_node *dir;
+        if (slash) {
+            char saved = slash[1];
+            slash[1] = 0;
+            dir = fs_lookup(shell_cwd, word);
+            slash[1] = saved;
+            prefix = slash + 1;
+        } else {
+            dir = shell_cwd;
+        }
+        if (dir && dir->is_dir)
+            for (struct fs_node *c = dir->children; c; c = c->next)
+                if (!strncmp(c->name, prefix, strlen(prefix)))
+                    add_match(&m, c->name, c->is_dir);
     }
-    *out = value;
-    return 1;
+    if (!m.count)
+        return;
+
+    /* Extend the word by the prefix that all matches share. */
+    unsigned typed = (unsigned)strlen(prefix);
+    unsigned common = (unsigned)strlen(m.names[0]);
+    for (unsigned i = 1; i < m.count; ++i) {
+        unsigned n = 0;
+        while (n < common && m.names[i][n] == m.names[0][n])
+            ++n;
+        common = n;
+    }
+    if (common > typed) {
+        insert_text(e, m.names[0] + typed, common - typed);
+        if (m.count == 1 && m.names[0][common - 1] != '/')
+            insert_text(e, " ", 1);
+        return;
+    }
+    if (m.count == 1) {
+        if (m.names[0][common - 1] != '/')
+            insert_text(e, " ", 1);
+        return;
+    }
+
+    console_putc('\n');
+    for (unsigned i = 0; i < m.count; ++i)
+        kprintf("%-19s%s", m.names[i], (i % 4 == 3 || i + 1 == m.count) ? "\n" : " ");
+    reprint(e);
 }
 
 static void read_line(char *line)
 {
-    unsigned length = 0;
+    struct editor e;
+    e.line = line;
+    e.length = e.cursor = 0;
+    line[0] = 0;
+    reprint(&e);
+
+    uint32_t seen = console_output_count();
+    unsigned browse = shell_history_size(); /* == size means the new line */
+    char draft[LINE_MAX];
+    draft[0] = 0;
+
     for (;;) {
-        char c = keyboard_getchar();
-        if (c == '\n') {
+        int key = keyboard_getkey();
+        if (console_output_count() != seen) {
+            /* Another task printed while we waited: start a fresh prompt
+               below its output. */
+            if (console_column())
+                console_putc('\n');
+            reprint(&e);
+        }
+        if (key == '\n') {
+            console_set_column(e.base + e.length);
+                    for (unsigned i = 0; i < e.length; ++i)
+                serial_putc(line[i]);
             console_putc('\n');
-            line[length] = 0;
+            line[e.length] = 0;
             return;
         }
-        if (c == '\b') {
-            if (length) {
-                --length;
-                console_putc('\b');
+        switch (key) {
+        case '\b':
+            if (e.cursor) {
+                --e.cursor;
+                delete_at(&e, e.cursor);
             }
-        } else if (c == 12) { /* Ctrl+L */
+            break;
+        case KEY_DELETE:
+            if (e.cursor < e.length)
+                delete_at(&e, e.cursor);
+            break;
+        case KEY_LEFT:
+            if (e.cursor)
+                console_set_column(e.base + --e.cursor);
+            break;
+        case KEY_RIGHT:
+            if (e.cursor < e.length)
+                console_set_column(e.base + ++e.cursor);
+            break;
+        case KEY_HOME:
+        case 1: /* Ctrl+A */
+            e.cursor = 0;
+            console_set_column(e.base);
+            break;
+        case KEY_END:
+        case 5: /* Ctrl+E */
+            e.cursor = e.length;
+            console_set_column(e.base + e.cursor);
+            break;
+        case KEY_UP:
+        case KEY_DOWN: {
+            unsigned size = shell_history_size();
+            if (browse == size) {
+                line[e.length] = 0;
+                strlcopy(draft, line, sizeof draft);
+            }
+            if (key == KEY_UP && browse > 0)
+                --browse;
+            else if (key == KEY_DOWN && browse < size)
+                ++browse;
+            else
+                break;
+            replace_line(&e, browse == size ? draft : shell_history_get(browse));
+            break;
+        }
+        case '\t':
+            line[e.length] = 0;
+            complete(&e);
+            break;
+        case 21: /* Ctrl+U: erase the line */
+            replace_line(&e, "");
+            break;
+        case 12: /* Ctrl+L: clear the screen, keep the line */
             console_clear();
-            line[0] = 0;
-            return;
-        } else if (c == 3) { /* Ctrl+C */
+                    reprint(&e);
+                    break;
+        case 3: /* Ctrl+C: abandon the line */
+            console_set_column(e.base + e.length);
+                    for (unsigned i = 0; i < e.length; ++i)
+                serial_putc(line[i]);
             console_write("^C\n");
             line[0] = 0;
             return;
-        } else if (c >= ' ' && c < 127 && length < LINE_MAX - 1) {
-            line[length++] = c;
-            console_putc(c);
-        }
-    }
-}
-
-static void format_uptime(char *out, unsigned size)
-{
-    uint32_t seconds = timer_ticks() / TIMER_HZ;
-    ksnprintf(out, size, "%02u:%02u:%02u", seconds / 3600, seconds / 60 % 60,
-              seconds % 60);
-}
-
-/* ---- background tasks ------------------------------------------------- */
-
-static void status_task(void)
-{
-    char uptime[16], text[81];
-    for (;;) {
-        format_uptime(uptime, sizeof uptime);
-        ksnprintf(text, sizeof text,
-                  " Yiadom OS   up %s   %u tasks   %u KiB free   type 'help'",
-                  uptime, task_count(), pmm_free_bytes() / 1024);
-        console_status(text);
-        task_sleep(250);
-    }
-}
-
-static void counter_task(void)
-{
-    uint32_t id = task_current()->id;
-    for (int i = 1; i <= 5; ++i)
-        task_sleep(1000);
-    kprintf("\n[task %u] counter finished after 5 seconds\n", id);
-}
-
-static volatile uint32_t spin_counter;
-static void spinner_task(void)
-{
-    /* Never sleeps or yields: only the timer can take the CPU away. */
-    for (;;)
-        ++spin_counter;
-}
-
-/* ---- commands --------------------------------------------------------- */
-
-static void cmd_help(int argc, char **argv);
-
-static void cmd_clear(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    console_clear();
-}
-
-static void cmd_echo(int argc, char **argv)
-{
-    for (int i = 1; i < argc; ++i)
-        kprintf("%s%s", argv[i], i + 1 < argc ? " " : "");
-    kprintf("\n");
-}
-
-static void cmd_uptime(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    char text[16];
-    format_uptime(text, sizeof text);
-    kprintf("up %s (%u timer ticks at %u Hz)\n", text, timer_ticks(), (uint32_t)TIMER_HZ);
-}
-
-static void cmd_mem(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    struct heap_stats h;
-    heap_get_stats(&h);
-    uint32_t total = pmm_total_bytes(), free = pmm_free_bytes();
-    kprintf("Physical  %u KiB total, %u KiB used, %u KiB free\n", total / 1024,
-            (total - free) / 1024, free / 1024);
-    kprintf("Heap      %u KiB mapped, %u bytes in use, %u bytes free, %u blocks\n",
-            h.mapped_bytes / 1024, h.used_bytes, h.free_bytes, h.blocks);
-}
-
-static void print_task(const struct task *t, void *context)
-{
-    (void)context;
-    kprintf("%4u  %-9s %8u  %s\n", t->id, task_state_name(t->state),
-            t->cpu_ticks * (1000 / TIMER_HZ), t->name);
-}
-
-static void cmd_ps(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    kprintf("  ID  STATE      CPU ms  NAME\n");
-    task_for_each(print_task, 0);
-}
-
-static void start(const char *name, void (*entry)(void))
-{
-    struct task *t = task_create(name, entry);
-    if (t)
-        kprintf("Started task %u (%s)\n", t->id, name);
-    else
-        kprintf("Out of memory\n");
-}
-
-static void cmd_spawn(int argc, char **argv)
-{
-    if (argc > 1 && !strcmp(argv[1], "spinner"))
-        start("spinner", spinner_task);
-    else
-        start("counter", counter_task);
-}
-
-static void cmd_kill(int argc, char **argv)
-{
-    uint32_t id;
-    if (argc < 2 || !parse_number(argv[1], &id)) {
-        kprintf("usage: kill <task id>\n");
-        return;
-    }
-    kprintf(task_kill(id) ? "Killed task %u\n" : "Cannot kill task %u\n", id);
-}
-
-static void cmd_sleep(int argc, char **argv)
-{
-    uint32_t ms;
-    if (argc < 2 || !parse_number(argv[1], &ms)) {
-        kprintf("usage: sleep <milliseconds>\n");
-        return;
-    }
-    task_sleep(ms);
-}
-
-static void cmd_color(int argc, char **argv)
-{
-    uint32_t value;
-    if (argc < 2 || !parse_number(argv[1], &value) || value > 0xFF) {
-        kprintf("usage: color <0x00-0xFF>  (high nibble background, low foreground)\n");
-        return;
-    }
-    console_set_color((uint8_t)value);
-}
-
-static void cmd_heaptest(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    enum { COUNT = 64 };
-    void *blocks[COUNT];
-    struct heap_stats before, after;
-    heap_get_stats(&before);
-    for (int round = 0; round < 3; ++round) {
-        for (int i = 0; i < COUNT; ++i) {
-            uint32_t size = (uint32_t)(16 + (i * 37 + round * 101) % 2000);
-            blocks[i] = kmalloc(size);
-            if (!blocks[i]) {
-                kprintf("heaptest: allocation %d failed\n", i);
-                return;
+        default:
+            if (key >= ' ' && key < 127) {
+                char c = (char)key;
+                insert_text(&e, &c, 1);
             }
-            memset(blocks[i], i, size);
-        }
-        for (int i = 0; i < COUNT; i += 2)
-            kfree(blocks[i]);
-        for (int i = 1; i < COUNT; i += 2)
-            kfree(blocks[i]);
-    }
-    heap_get_stats(&after);
-    kprintf("heaptest: 192 allocations and frees OK; %u bytes in use before, %u after\n",
-            before.used_bytes, after.used_bytes);
-}
-
-static void cmd_crash(int argc, char **argv)
-{
-    if (argc > 1 && !strcmp(argv[1], "null")) {
-        volatile uint32_t *null_pointer = 0;
-        kprintf("Reading address 0...\n");
-        (void)*null_pointer;
-    } else {
-        volatile uint32_t zero = 0;
-        kprintf("Dividing by zero...\n");
-        volatile uint32_t result = 1 / zero;
-        (void)result;
-    }
-}
-
-static void cmd_reboot(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    kprintf("Rebooting...\n");
-    __asm__ volatile("cli");
-    while (inb(0x64) & 2) {
-    }
-    outb(0x64, 0xFE); /* pulse the CPU reset line through the keyboard controller */
-    for (;;)
-        __asm__ volatile("hlt");
-}
-
-static void cmd_shutdown(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    kprintf("Shutting down...\n");
-    __asm__ volatile("cli");
-    outw(0x604, 0x2000);  /* QEMU (i440fx/q35) ACPI power off */
-    outw(0xB004, 0x2000); /* older QEMU and Bochs */
-    kprintf("It is now safe to turn off your computer.\n");
-    for (;;)
-        __asm__ volatile("hlt");
-}
-
-static void cmd_history(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    unsigned start = history_count > HISTORY ? history_count - HISTORY : 0;
-    for (unsigned i = start; i < history_count; ++i)
-        kprintf("%4u  %s\n", i + 1, history[i % HISTORY]);
-}
-
-struct command {
-    const char *name;
-    void (*run)(int argc, char **argv);
-    const char *help;
-};
-
-static const struct command commands[] = {
-    {"help", cmd_help, "list commands"},
-    {"clear", cmd_clear, "clear the screen (also Ctrl+L)"},
-    {"echo", cmd_echo, "print the arguments"},
-    {"uptime", cmd_uptime, "time since boot"},
-    {"mem", cmd_mem, "physical memory and heap usage"},
-    {"ps", cmd_ps, "list tasks"},
-    {"spawn", cmd_spawn, "start a task: spawn [counter|spinner]"},
-    {"kill", cmd_kill, "stop a task: kill <id>"},
-    {"sleep", cmd_sleep, "pause the shell: sleep <ms>"},
-    {"color", cmd_color, "set text color: color 0x0A"},
-    {"heaptest", cmd_heaptest, "stress-test kmalloc and kfree"},
-    {"history", cmd_history, "recent commands"},
-    {"crash", cmd_crash, "test the panic screen: crash [null]"},
-    {"reboot", cmd_reboot, "restart the machine"},
-    {"shutdown", cmd_shutdown, "power off (QEMU)"},
-};
-enum { COMMAND_COUNT = sizeof commands / sizeof commands[0] };
-
-static void cmd_help(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    for (unsigned i = 0; i < COMMAND_COUNT; ++i)
-        kprintf("  %-10s %s\n", commands[i].name, commands[i].help);
-}
-
-static void run_line(char *line)
-{
-    char *argv[ARG_MAX];
-    int argc = 0;
-    for (char *p = line; *p && argc < ARG_MAX;) {
-        while (*p == ' ')
-            *p++ = 0;
-        if (!*p)
             break;
-        argv[argc++] = p;
-        while (*p && *p != ' ')
-            ++p;
+        }
+        seen = console_output_count();
     }
-    if (!argc)
+}
+
+/* ---- parsing: quotes and redirection ---------------------------------- */
+
+struct parsed {
+    int argc;
+    char *argv[ARG_MAX];
+    char *redirect; /* file name after > or >>, or 0 */
+    int append;
+};
+
+/* Splits `line` into words in `storage`. Double quotes group words, a
+   backslash escapes the next character, and an unquoted > or >> sends the
+   output to a file. */
+static const char *parse(const char *line, char *storage, struct parsed *p)
+{
+    p->argc = 0;
+    p->redirect = 0;
+    p->append = 0;
+    char *out = storage;
+    int expect_file = 0;
+
+    for (const char *c = line;;) {
+        while (*c == ' ')
+            ++c;
+        if (!*c)
+            break;
+        if (*c == '>') {
+            if (p->redirect || expect_file)
+                return "only one > or >> is allowed";
+            p->append = c[1] == '>';
+            c += p->append ? 2 : 1;
+            expect_file = 1;
+            continue;
+        }
+        char *word = out;
+        int quoted = 0;
+        while (*c && (quoted || (*c != ' ' && *c != '>'))) {
+            if (*c == '"') {
+                quoted = !quoted;
+            } else if (*c == '\\' && c[1]) {
+                *out++ = *++c;
+            } else {
+                *out++ = *c;
+            }
+            ++c;
+        }
+        if (quoted)
+            return "missing closing quote";
+        *out++ = 0;
+        if (expect_file) {
+            p->redirect = word;
+            expect_file = 0;
+        } else if (p->argc < ARG_MAX) {
+            p->argv[p->argc++] = word;
+        } else {
+            return "too many arguments";
+        }
+    }
+    if (expect_file)
+        return "missing file name after >";
+    return 0;
+}
+
+/* ---- output capture for > and >> -------------------------------------- */
+
+struct capture {
+    char *data;
+    uint32_t length, capacity;
+    int failed;
+};
+
+static void capture_char(char c, void *context)
+{
+    struct capture *cap = context;
+    if (cap->failed)
         return;
-    for (unsigned i = 0; i < COMMAND_COUNT; ++i) {
-        if (!strcmp(argv[0], commands[i].name)) {
-            commands[i].run(argc, argv);
+    if (cap->length == cap->capacity) {
+        uint32_t capacity = cap->capacity ? cap->capacity * 2 : 256;
+        char *grown = kmalloc(capacity);
+        if (!grown) {
+            cap->failed = 1;
             return;
         }
+        if (cap->length)
+            memcpy(grown, cap->data, cap->length);
+        kfree(cap->data);
+        cap->data = grown;
+        cap->capacity = capacity;
     }
-    kprintf("%s: command not found (type 'help')\n", argv[0]);
+    cap->data[cap->length++] = c;
+}
+
+static void save_output(const struct parsed *p, struct capture *cap)
+{
+    struct fs_node *file = fs_lookup(shell_cwd, p->redirect);
+    int result = FS_OK;
+    if (!file)
+        result = fs_create(shell_cwd, p->redirect, 0, &file);
+    if (result == FS_OK)
+        result = fs_write(file, cap->data, cap->length, p->append);
+    if (cap->failed)
+        result = FS_NO_MEMORY;
+    if (result != FS_OK)
+        kprintf("%s: %s\n", p->redirect, fs_error(result));
+}
+
+/* ---- running commands ------------------------------------------------- */
+
+static void run_line(const char *line)
+{
+    static char storage[LINE_MAX * 2];
+    struct parsed p;
+    const char *error = parse(line, storage, &p);
+    if (error) {
+        kprintf("%s\n", error);
+        return;
+    }
+    if (!p.argc)
+        return;
+
+    const struct command *command = 0;
+    for (unsigned i = 0; i < shell_command_count; ++i)
+        if (!strcmp(p.argv[0], shell_commands[i].name))
+            command = &shell_commands[i];
+    if (!command) {
+        kprintf("%s: command not found (type 'help')\n", p.argv[0]);
+        return;
+    }
+
+    if (!p.redirect) {
+        command->run(p.argc, p.argv);
+        return;
+    }
+    struct capture cap;
+    cap.data = 0;
+    cap.length = cap.capacity = 0;
+    cap.failed = 0;
+    console_capture(capture_char, &cap);
+    command->run(p.argc, p.argv);
+    console_capture(0, 0);
+    save_output(&p, &cap);
+    kfree(cap.data);
 }
 
 void shell_run(void)
 {
-    task_create("status", status_task);
+    shell_cwd = fs_lookup(0, "/home");
+    if (!shell_cwd)
+        shell_cwd = fs_root();
+    commands_start_background();
+    commands_print_banner();
+
     char line[LINE_MAX];
     for (;;) {
-        uint8_t saved = console_get_color();
-        console_set_color(0x0A);
-        console_write("yiadom> ");
-        console_set_color(saved);
         read_line(line);
         if (line[0]) {
-            strlcopy(history[history_count++ % HISTORY], line, LINE_MAX);
+            history_add(line);
             run_line(line);
         }
     }

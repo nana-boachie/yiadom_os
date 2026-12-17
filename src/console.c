@@ -8,6 +8,9 @@ static volatile uint16_t *const screen = (volatile uint16_t *)0xB8000;
 static size_t row = TOP;
 static size_t column;
 static uint8_t color = 0x07;
+static console_capture_fn capture;
+static void *capture_context;
+static uint32_t output_count;
 
 static uint16_t cell(char character, uint8_t attribute)
 {
@@ -58,6 +61,7 @@ static void next_line(void)
 
 static void put(char c)
 {
+    ++output_count;
     serial_putc(c);
     if (c == '\n') {
         next_line();
@@ -79,6 +83,10 @@ static void put(char c)
 
 void console_putc(char c)
 {
+    if (capture) {
+        capture(c, capture_context);
+        return;
+    }
     uint32_t flags = irq_save();
     put(c);
     update_cursor();
@@ -87,6 +95,11 @@ void console_putc(char c)
 
 void console_write(const char *text)
 {
+    if (capture) {
+        for (size_t i = 0; text[i]; ++i)
+            capture(text[i], capture_context);
+        return;
+    }
     uint32_t flags = irq_save();
     for (size_t i = 0; text[i]; ++i)
         put(text[i]);
@@ -103,4 +116,40 @@ void console_status(const char *text)
     for (; i < WIDTH; ++i)
         screen[i] = cell(' ', STATUS_COLOR);
     irq_restore(flags);
+}
+
+unsigned console_column(void)
+{
+    return (unsigned)column;
+}
+
+void console_set_column(unsigned new_column)
+{
+    uint32_t flags = irq_save();
+    column = new_column < WIDTH ? new_column : WIDTH - 1;
+    update_cursor();
+    irq_restore(flags);
+}
+
+void console_capture(console_capture_fn function, void *context)
+{
+    uint32_t flags = irq_save();
+    capture = function;
+    capture_context = context;
+    irq_restore(flags);
+}
+
+void console_draw(unsigned start, const char *text, unsigned cursor)
+{
+    uint32_t flags = irq_save();
+    for (size_t at = start; *text && at < WIDTH; ++at)
+        screen[row * WIDTH + at] = cell(*text++, color);
+    column = cursor < WIDTH ? cursor : WIDTH - 1;
+    update_cursor();
+    irq_restore(flags);
+}
+
+uint32_t console_output_count(void)
+{
+    return output_count;
 }

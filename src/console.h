@@ -11,4 +11,22 @@ void console_putc(char c);
 void console_write(const char *text);
 void console_status(const char *text);
 
+/* Column of the cursor on the current row, for redrawing an input line. */
+unsigned console_column(void);
+void console_set_column(unsigned column);
+
+/* While a capture function is set, console output goes to it instead of the
+   screen. The shell uses this for "command > file". */
+typedef void (*console_capture_fn)(char c, void *context);
+void console_capture(console_capture_fn function, void *context);
+
+/* Draws text on the current row starting at `start`, then puts the cursor
+   at `cursor`. Screen only: no serial mirror, no wrapping, no scrolling.
+   The shell's line editor redraws its input with this. */
+void console_draw(unsigned start, const char *text, unsigned cursor);
+
+/* Counts characters written through the normal output path, so the line
+   editor can notice when another task printed over its input line. */
+uint32_t console_output_count(void);
+
 #endif

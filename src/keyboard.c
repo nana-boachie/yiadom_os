@@ -18,17 +18,36 @@ static const char shift_map[59] =
     "\0\033" "!@#$%^&*()_+" "\b\t" "QWERTYUIOP{}" "\n\0" "ASDFGHJKL:\"~"
     "\0|" "ZXCVBNM<>?" "\0*\0 ";
 
-static char buffer[BUFFER_SIZE];
+static uint8_t buffer[BUFFER_SIZE];
 static volatile unsigned head, tail;
 static int shift, ctrl, caps, extended;
 static struct task *waiter;
 
-static void push(char c)
+static void push(uint8_t key)
 {
     unsigned next = (head + 1) % BUFFER_SIZE;
     if (next != tail) {
-        buffer[head] = c;
+        buffer[head] = key;
         head = next;
+    }
+}
+
+/* Extended (0xE0-prefixed) keys: arrows and the navigation block. */
+static uint8_t extended_key(uint8_t code)
+{
+    switch (code) {
+    case 0x48: return KEY_UP;
+    case 0x50: return KEY_DOWN;
+    case 0x4B: return KEY_LEFT;
+    case 0x4D: return KEY_RIGHT;
+    case 0x47: return KEY_HOME;
+    case 0x4F: return KEY_END;
+    case 0x53: return KEY_DELETE;
+    case 0x49: return KEY_PAGE_UP;
+    case 0x51: return KEY_PAGE_DOWN;
+    case 0x1C: return '\n'; /* keypad Enter */
+    case 0x35: return '/';  /* keypad slash */
+    default: return 0;
     }
 }
 
@@ -46,13 +65,18 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
     extended = 0;
 
     if (code == LEFT_SHIFT || code == RIGHT_SHIFT) {
-        shift = !released;
+        if (!was_extended) /* some keyboards send fake shifts with 0xE0 */
+            shift = !released;
     } else if (code == CTRL) {
-        ctrl = !released;
+        ctrl = !released; /* left and right Ctrl */
     } else if (code == CAPS_LOCK) {
         if (!released)
             caps = !caps;
-    } else if (!released && !was_extended && code < sizeof normal_map - 1) {
+    } else if (!released && was_extended) {
+        uint8_t key = extended_key(code);
+        if (key)
+            push(key);
+    } else if (!released && code < sizeof normal_map - 1) {
         char c = shift ? shift_map[code] : normal_map[code];
         if (c >= 'a' && c <= 'z' && caps)
             c = (char)(c - 'a' + 'A');
@@ -61,7 +85,7 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
         if (ctrl && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
             c = (char)(c & 0x1F);
         if (c)
-            push(c);
+            push((uint8_t)c);
     }
 
     if (waiter && head != tail) {
@@ -79,15 +103,15 @@ void keyboard_init(void)
     irq_install(1, on_key);
 }
 
-char keyboard_getchar(void)
+int keyboard_getkey(void)
 {
     uint32_t flags = irq_save();
     while (head == tail) {
         waiter = task_current();
         task_block();
     }
-    char c = buffer[tail];
+    uint8_t key = buffer[tail];
     tail = (tail + 1) % BUFFER_SIZE;
     irq_restore(flags);
-    return c;
+    return key;
 }
