@@ -1,6 +1,7 @@
 #include "keyboard.h"
 #include "idt.h"
 #include "io.h"
+#include "process.h"
 #include "task.h"
 #include <stdint.h>
 
@@ -84,6 +85,12 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
             c = (char)(c - 'A' + 'a');
         if (ctrl && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
             c = (char)(c & 0x1F);
+        /* Ctrl+C stops the program in the foreground, if one is running. */
+        if (c == 3 && process_interrupt()) {
+            if (task_current()->state == TASK_DEAD)
+                return schedule(frame);
+            return scheduler_wake(frame);
+        }
         if (c)
             push((uint8_t)c);
     }
@@ -94,6 +101,12 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
         return scheduler_wake(frame);
     }
     return frame;
+}
+
+void keyboard_forget(struct task *task)
+{
+    if (waiter == task)
+        waiter = 0;
 }
 
 void keyboard_init(void)

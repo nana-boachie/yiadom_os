@@ -6,6 +6,7 @@
 #include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
+#include "process.h"
 #include "serial.h"
 
 enum {
@@ -169,6 +170,10 @@ static void complete(struct editor *e)
         for (unsigned i = 0; i < shell_command_count; ++i)
             if (!strncmp(shell_commands[i].name, word, strlen(word)))
                 add_match(&m, shell_commands[i].name, 0);
+        struct fs_node *bin = fs_lookup(shell_cwd, "/bin");
+        for (struct fs_node *c = bin ? bin->children : 0; c; c = c->next)
+            if (!c->is_dir && !strncmp(c->name, word, strlen(word)))
+                add_match(&m, c->name, 0);
     } else {
         char *slash = 0;
         for (char *p = word; *p; ++p)
@@ -430,6 +435,18 @@ static void save_output(const struct parsed *p, struct capture *cap)
 
 /* ---- running commands ------------------------------------------------- */
 
+/* Anything that is not a built-in command runs as a program from /bin. */
+static void run_program(int argc, char **argv)
+{
+    int code = process_run(shell_cwd, argv[0], argc, argv);
+    if (code == PROCESS_BAD_FILE)
+        kprintf("%s: not a Yiadom program (expected a 32-bit ELF executable)\n", argv[0]);
+    else if (code == PROCESS_NO_MEMORY)
+        kprintf("%s: not enough memory to start\n", argv[0]);
+}
+
+static const struct command program_command = {"", "", "", "", run_program};
+
 static void run_line(const char *line)
 {
     static char storage[LINE_MAX * 2];
@@ -442,11 +459,11 @@ static void run_line(const char *line)
     if (!p.argc)
         return;
 
-    const struct command *command = 0;
+    const struct command *command = &program_command;
     for (unsigned i = 0; i < shell_command_count; ++i)
         if (!strcmp(p.argv[0], shell_commands[i].name))
             command = &shell_commands[i];
-    if (!command) {
+    if (command == &program_command && !process_find(shell_cwd, p.argv[0])) {
         kprintf("%s: command not found (type 'help')\n", p.argv[0]);
         return;
     }

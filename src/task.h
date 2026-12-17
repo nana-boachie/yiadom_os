@@ -5,6 +5,12 @@
 
 struct interrupt_frame;
 
+/* Filled in when a task ends, for whoever started it. */
+struct task_wait {
+    volatile int done;
+    int code;
+};
+
 enum task_state { TASK_RUNNING, TASK_READY, TASK_SLEEPING, TASK_BLOCKED, TASK_DEAD };
 
 struct task {
@@ -15,6 +21,10 @@ struct task {
     void *stack;         /* 0 for the boot task, which uses the boot stack */
     uint32_t wake_tick;
     uint32_t cpu_ticks;  /* timer ticks spent running */
+    uint32_t *page_directory; /* a program's address space; 0 for kernel tasks */
+    uint32_t brk;             /* end of a program's heap */
+    struct task *waiter;      /* woken when this task ends */
+    struct task_wait *wait;
     struct task *next;   /* circular list of all tasks */
 };
 
@@ -22,6 +32,11 @@ struct task {
    preempts them every few ticks; they can also yield, sleep or block. */
 void tasks_init(void);
 struct task *task_create(const char *name, void (*entry)(void));
+/* A ring 3 task in its own address space, created blocked: set its waiter,
+   then task_unblock it. It owns `dir` and frees it when it ends. */
+struct task *task_create_user(const char *name, uint32_t *dir, uint32_t entry, uint32_t user_esp);
+/* Ends a task (any task, even the current one) and reports `code`. */
+void task_finish(struct task *task, int code);
 struct task *task_current(void);
 const char *task_current_name(void);
 void task_yield(void);

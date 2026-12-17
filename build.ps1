@@ -1,11 +1,55 @@
-# Builds the kernel. By default it is optimised for size and stripped.
-# Use -Debug for an unoptimised build with symbols for debugging.
+# Builds the user programs (Rust, in user/) and the kernel, which carries the
+# programs inside it and installs them into /bin at boot.
+# By default everything is optimised for size and stripped. Use -Debug for
+# an unoptimised kernel with symbols, easier to step through in a debugger.
 param([switch]$Debug)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
-    New-Item -ItemType Directory -Force -Path build | Out-Null
+    New-Item -ItemType Directory -Force -Path build/user | Out-Null
+
+    # ---- programs ----------------------------------------------------------
+    # Each user/<name>.rs (except sys.rs, the shared runtime) becomes
+    # /bin/<name>. rustc builds it for a 32-bit x86 without SSE (i586) as a
+    # static library, without Rust's standard library; Zig's linker places it
+    # at 0x40000000 using user/user.ld.
+    $programs = @()
+    $rustSources = @(Get-ChildItem user -Filter *.rs | Where-Object { $_.BaseName -ne 'sys' })
+    if ($rustSources.Count -and -not (Get-Command rustc -ErrorAction SilentlyContinue)) {
+        Write-Warning 'rustc not found: building the kernel without user programs.'
+        $rustSources = @()
+    }
+    foreach ($source in $rustSources) {
+        $name = $source.BaseName
+        & rustc --edition 2021 --target i586-unknown-linux-gnu --crate-type staticlib `
+            --crate-name $name -C opt-level=z -C panic=abort -C lto=fat -C codegen-units=1 `
+            -C relocation-model=static -C debuginfo=0 -C overflow-checks=off `
+            "user/$name.rs" -o "build/user/lib$name.a"
+        if ($LASTEXITCODE -ne 0) { throw "Rust program $name failed to compile." }
+        & zig cc -target x86-freestanding-none -mcpu=i586 -nostdlib -static `
+            '-Wl,-T,user/user.ld' '-Wl,--gc-sections' '-Wl,-s' '-Wl,-n' '-Wl,-u,_start' '-Wl,--build-id=none' `
+            user/mem.S "build/user/lib$name.a" -o "build/user/$name"
+        if ($LASTEXITCODE -ne 0) { throw "Program $name failed to link." }
+        $programs += $name
+    }
+
+    # The kernel embeds each program with .incbin, listed in a table that
+    # src/process.c reads.
+    $root = (Get-Location).Path -replace '\\', '/'
+    $asm = @('.section .rodata', '.balign 4', '.global builtin_programs, builtin_program_count',
+        "builtin_program_count: .long $($programs.Count)", 'builtin_programs:')
+    for ($i = 0; $i -lt $programs.Count; $i++) { $asm += ".long name$i, data$i, end$i - data$i" }
+    for ($i = 0; $i -lt $programs.Count; $i++) {
+        $asm += "name${i}: .asciz `"$($programs[$i])`""
+        $asm += "data${i}: .incbin `"$root/build/user/$($programs[$i])`""
+        $asm += "end${i}:"
+    }
+    $asm += '.section .note.GNU-stack,"",@progbits'
+    Set-Content -Path build/programs.S -Value $asm -Encoding ascii
+
+    # ---- kernel --------------------------------------------------------------
     $sources = @(Get-ChildItem src -File | Where-Object { $_.Extension -in '.S', '.c' } | ForEach-Object { "src/$($_.Name)" })
+    $sources += 'build/programs.S'
     $common = @('-target', 'x86-freestanding-none', '-mcpu=i686', '-std=c11', '-ffreestanding',
         '-fno-sanitize=all', '-fno-stack-protector', '-fno-pic', '-mno-sse', '-mno-mmx', '-msoft-float',
         '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',
@@ -22,5 +66,7 @@ try {
     & zig cc @common @mode @sources -o build/yiadom.elf
     if ($LASTEXITCODE -ne 0) { throw 'Kernel compilation failed.' }
     $size = (Get-Item build/yiadom.elf).Length
-    Write-Host "Built build/yiadom.elf from $($sources.Count) source files ($([math]::Round($size / 1024, 1)) KiB)"
+    $sizes = ($programs | ForEach-Object { "$_ $((Get-Item "build/user/$_").Length) B" }) -join ', '
+    Write-Host "Built build/yiadom.elf ($([math]::Round($size / 1024, 1)) KiB) from $($sources.Count) source files"
+    if ($programs.Count) { Write-Host "Programs: $sizes" }
 } finally { Pop-Location }

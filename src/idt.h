@@ -10,7 +10,7 @@ struct interrupt_frame {
     uint32_t eip, cs, eflags;                        /* pushed by the CPU */
 };
 
-enum { IRQ_BASE = 32, VECTOR_YIELD = 48 };
+enum { IRQ_BASE = 32, VECTOR_YIELD = 48, VECTOR_SYSCALL = 0x80 };
 
 /* An IRQ handler may return a different frame to switch tasks. */
 typedef struct interrupt_frame *(*irq_handler_t)(struct interrupt_frame *frame);

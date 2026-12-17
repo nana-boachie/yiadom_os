@@ -13,5 +13,6 @@ size_t strlen(const char *text);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t count);
 void strlcopy(char *dest, const char *src, size_t size);
+char *strchr(const char *text, int c);
 
 #endif

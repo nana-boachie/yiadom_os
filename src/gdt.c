@@ -17,7 +17,16 @@ struct gdt_pointer {
     uint32_t base;
 } __attribute__((packed));
 
-static struct gdt_entry gdt[3];
+/* The task state segment. Only esp0/ss0 matter: the stack the CPU loads
+   when a ring 3 program is interrupted. An I/O map offset past the end
+   means programs may not touch any I/O port. */
+struct tss {
+    uint32_t link, esp0, ss0, unused[22];
+    uint16_t trap, io_map;
+} __attribute__((packed));
+
+static struct gdt_entry gdt[6];
+static struct tss tss;
 static struct gdt_pointer gdtr;
 
 static void set_entry(int index, uint32_t base, uint32_t limit, uint8_t access,
@@ -37,26 +46,42 @@ void gdt_init(void)
     set_entry(0, 0, 0, 0, 0);                 /* the CPU requires a null entry */
     set_entry(1, 0, 0xFFFFF, 0x9A, 0xC0);     /* ring 0 code: execute/read */
     set_entry(2, 0, 0xFFFFF, 0x92, 0xC0);     /* ring 0 data: read/write */
+    set_entry(3, 0, 0xFFFFF, 0xFA, 0xC0);     /* ring 3 code */
+    set_entry(4, 0, 0xFFFFF, 0xF2, 0xC0);     /* ring 3 data */
+    tss.ss0 = GDT_KERNEL_DATA;
+    tss.io_map = sizeof tss;
+    set_entry(5, (uint32_t)&tss, sizeof tss - 1, 0x89, 0x00); /* available TSS */
 
     gdtr.limit = sizeof gdt - 1;
     gdtr.base = (uint32_t)&gdt;
 
     /* lgdt only records where the table is. Segment registers keep their old
        cached values until reloaded, so a far jump reloads CS and moves reload
-       the data segment registers. */
+       the data segment registers. DS, ES, FS and GS hold the ring 3 data
+       segment (the kernel may use it too), so they never need changing when
+       entering or leaving a program; SS must match the ring, so it stays
+       the kernel's. */
     __asm__ volatile(
         "lgdt %0\n\t"
         "ljmp $0x08, $1f\n"
         "1:\n\t"
-        "mov $0x10, %%ax\n\t"
+        "mov $0x23, %%ax\n\t"
         "mov %%ax, %%ds\n\t"
         "mov %%ax, %%es\n\t"
         "mov %%ax, %%fs\n\t"
         "mov %%ax, %%gs\n\t"
+        "mov $0x10, %%ax\n\t"
         "mov %%ax, %%ss\n\t"
+        "mov $0x28, %%ax\n\t"
+        "ltr %%ax\n\t"
         :
         : "m"(gdtr)
         : "eax", "memory");
+}
+
+void gdt_set_kernel_stack(uint32_t top)
+{
+    tss.esp0 = top;
 }
 
 uint16_t gdt_current_code_selector(void)

@@ -76,3 +76,13 @@ void strlcopy(char *dest, const char *src, size_t size)
         dest[i] = src[i];
     dest[i] = 0;
 }
+
+char *strchr(const char *text, int c)
+{
+    for (;; ++text) {
+        if (*text == (char)c)
+            return (char *)text;
+        if (!*text)
+            return 0;
+    }
+}

@@ -3,6 +3,7 @@
 #include "gdt.h"
 #include "kprintf.h"
 #include "pic.h"
+#include "process.h"
 #include "task.h"
 
 struct idt_entry {
@@ -24,6 +25,7 @@ static struct idt_entry idt[IDT_ENTRIES];
 static struct idt_pointer idtr;
 static irq_handler_t irq_handlers[16];
 extern const uint32_t isr_stub_table[STUB_COUNT];
+extern void isr128(void);
 
 static const char *const exception_names[32] = {
     "Divide error", "Debug", "Non-maskable interrupt", "Breakpoint",
@@ -37,19 +39,21 @@ static const char *const exception_names[32] = {
     "Security exception", "Reserved",
 };
 
-static void set_gate(unsigned vector, uint32_t handler)
+static void set_gate(unsigned vector, uint32_t handler, uint8_t type)
 {
     idt[vector].offset_low = (uint16_t)(handler & 0xFFFF);
     idt[vector].selector = GDT_KERNEL_CODE;
     idt[vector].zero = 0;
-    idt[vector].type_attributes = INTERRUPT_GATE;
+    idt[vector].type_attributes = type;
     idt[vector].offset_high = (uint16_t)(handler >> 16);
 }
 
 void idt_init(void)
 {
     for (unsigned vector = 0; vector < STUB_COUNT; ++vector)
-        set_gate(vector, isr_stub_table[vector]);
+        set_gate(vector, isr_stub_table[vector], INTERRUPT_GATE);
+    /* Privilege 3 (0xEE): the only gate programs may call with int. */
+    set_gate(VECTOR_SYSCALL, (uint32_t)isr128, 0xEE);
     idtr.limit = sizeof idt - 1;
     idtr.base = (uint32_t)&idt;
     __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");
@@ -109,6 +113,9 @@ struct interrupt_frame *isr_handler(struct interrupt_frame *frame)
             kprintf("[breakpoint at %p]\n", (void *)frame->eip);
             return frame;
         }
+        struct interrupt_frame *resume = process_fault(frame, exception_names[vector]);
+        if (resume)
+            return resume;
         exception_panic(frame);
     }
 
@@ -126,6 +133,8 @@ struct interrupt_frame *isr_handler(struct interrupt_frame *frame)
 
     if (vector == VECTOR_YIELD)
         return schedule(frame);
+    if (vector == VECTOR_SYSCALL)
+        return process_syscall(frame);
 
     return frame;
 }

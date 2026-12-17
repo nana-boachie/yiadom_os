@@ -11,6 +11,7 @@
 #include "pic.h"
 #include "pmm.h"
 #include "serial.h"
+#include "process.h"
 #include "shell.h"
 #include "store.h"
 #include "task.h"
@@ -83,6 +84,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
         kprintf("No disk attached; files stay in memory and vanish on reboot\n");
         break;
     }
+    process_install_programs();
     tasks_init();
     store_start_autosave();
     ok("Scheduler, idle task and autosave");

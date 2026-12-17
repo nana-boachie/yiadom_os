@@ -3,7 +3,9 @@
 #include "heap.h"
 #include "idt.h"
 #include "io.h"
+#include "keyboard.h"
 #include "kstring.h"
+#include "paging.h"
 #include "timer.h"
 
 enum { STACK_SIZE = 16384, TIME_SLICE_TICKS = 5 };
@@ -34,7 +36,7 @@ void tasks_init(void)
     scheduler_ready = 1;
 }
 
-struct task *task_create(const char *name, void (*entry)(void))
+static struct task *new_task(const char *name, uint32_t eip, uint32_t cs, uint32_t user_esp)
 {
     struct task *t = kzalloc(sizeof *t);
     void *stack = kmalloc(STACK_SIZE);
@@ -47,10 +49,15 @@ struct task *task_create(const char *name, void (*entry)(void))
     /* Build the stack as if the task had been interrupted just before its
        first instruction. The scheduler "returns" into it with iret. */
     uint32_t *sp = (uint32_t *)((uint8_t *)stack + STACK_SIZE);
-    *--sp = (uint32_t)task_exit;  /* return address if entry() returns */
+    if (cs == GDT_USER_CODE) {    /* iret to ring 3 also pops esp and ss */
+        *--sp = GDT_USER_DATA;
+        *--sp = user_esp;
+    } else {
+        *--sp = (uint32_t)task_exit; /* return address if entry() returns */
+    }
     *--sp = 0x202;                /* eflags: interrupts enabled */
-    *--sp = GDT_KERNEL_CODE;      /* cs */
-    *--sp = (uint32_t)entry;      /* eip */
+    *--sp = cs;
+    *--sp = eip;
     *--sp = 0;                    /* error code */
     *--sp = 0;                    /* vector */
     for (int i = 0; i < 8; ++i)   /* eax..edi for popa */
@@ -58,7 +65,7 @@ struct task *task_create(const char *name, void (*entry)(void))
 
     t->stack = stack;
     t->saved_esp = (uint32_t)sp;
-    t->state = TASK_READY;
+    t->state = cs == GDT_USER_CODE ? TASK_BLOCKED : TASK_READY;
     strlcopy(t->name, name, sizeof t->name);
 
     uint32_t flags = irq_save();
@@ -67,6 +74,34 @@ struct task *task_create(const char *name, void (*entry)(void))
     current->next = t;
     irq_restore(flags);
     return t;
+}
+
+struct task *task_create(const char *name, void (*entry)(void))
+{
+    return new_task(name, (uint32_t)entry, GDT_KERNEL_CODE, 0);
+}
+
+struct task *task_create_user(const char *name, uint32_t *dir, uint32_t entry, uint32_t user_esp)
+{
+    struct task *t = new_task(name, entry, GDT_USER_CODE, user_esp);
+    if (t)
+        t->page_directory = dir;
+    return t;
+}
+
+void task_finish(struct task *t, int code)
+{
+    uint32_t flags = irq_save();
+    if (t->state != TASK_DEAD) {
+        t->state = TASK_DEAD;
+        keyboard_forget(t);
+        if (t->wait) {
+            t->wait->code = code;
+            t->wait->done = 1;
+            task_unblock(t->waiter);
+        }
+    }
+    irq_restore(flags);
 }
 
 struct task *task_current(void)
@@ -87,6 +122,8 @@ static void reap(void)
     while (t != current) {
         if (t->state == TASK_DEAD) {
             prev->next = t->next;
+            if (t->page_directory)
+                paging_free_directory(t->page_directory);
             kfree(t->stack);
             kfree(t);
             t = prev->next;
@@ -127,6 +164,9 @@ struct interrupt_frame *schedule(struct interrupt_frame *frame)
     slice = 0;
     chosen->state = TASK_RUNNING;
     current = chosen;
+    paging_switch(chosen->page_directory);
+    if (chosen->stack)
+        gdt_set_kernel_stack((uint32_t)chosen->stack + STACK_SIZE);
     return (struct interrupt_frame *)chosen->saved_esp;
 }
 
@@ -178,7 +218,7 @@ void task_unblock(struct task *task)
 void task_exit(void)
 {
     __asm__ volatile("cli");
-    current->state = TASK_DEAD;
+    task_finish(current, 0);
     task_yield();
     for (;;)
         __asm__ volatile("hlt");
@@ -190,8 +230,9 @@ int task_kill(uint32_t id)
     int found = 0;
     struct task *t = current;
     do {
-        if (t->id == id && t != current && t != &boot_task && t != idle_task) {
-            t->state = TASK_DEAD;
+        if (t->id == id && t != current && t != &boot_task && t != idle_task &&
+            t->state != TASK_DEAD) {
+            task_finish(t, -9);
             found = 1;
             break;
         }

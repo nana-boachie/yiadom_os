@@ -2,9 +2,9 @@
 #include "io.h"
 #include "kstring.h"
 
-/* Frames above 3 GiB are ignored; that space is kept for kernel mappings
-   such as the heap at 0xD0000000. */
-#define MAX_FRAMES 0xC0000u
+/* Only RAM below 1 GiB is used: the kernel maps it 1:1 there, and the space
+   above belongs to programs (1-3 GiB) and the kernel heap. */
+#define MAX_FRAMES 0x40000u
 
 extern char kernel_end[];
 

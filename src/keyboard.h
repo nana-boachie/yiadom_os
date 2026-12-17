@@ -11,5 +11,8 @@ enum {
 void keyboard_init(void);
 /* Blocks the calling task until a key is pressed; returns 1-255. */
 int keyboard_getkey(void);
+/* Stop waking `task`, which is ending. */
+struct task;
+void keyboard_forget(struct task *task);
 
 #endif

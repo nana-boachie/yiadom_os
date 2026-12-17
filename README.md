@@ -6,7 +6,14 @@ and linker.
 
 ## Build and run on Windows
 
-Requirements: PowerShell, Zig, and QEMU for x86.
+Requirements: PowerShell, Zig, QEMU for x86, and Rust for the programs in
+`user/` with its 32-bit no-SSE target:
+
+```powershell
+rustup target add i586-unknown-linux-gnu
+```
+
+Without Rust the kernel still builds, just with an empty `/bin`.
 
 ```powershell
 .\run.ps1
@@ -45,6 +52,11 @@ clock, uptime, task count and free memory.
   holds two copies; each save goes to the older one and only then becomes
   current, so a save cut off halfway (or a damaged copy, caught by checksum)
   falls back to the previous save. `sync` saves at once and `df` shows usage.
+- **Programs (user space)**: programs run in ring 3, each in its own page
+  directory, so they can't touch the kernel, the hardware or each other. A
+  bad pointer, a privileged instruction or a divide by zero stops only that
+  program, with a red message; Ctrl+C stops the one in the foreground. They
+  talk to the kernel through `int 0x80` (see below).
 - **Output**: `kprintf` and `ksnprintf`; everything on screen is mirrored to
   the COM1 serial port.
 - **Shell**: a line editor (Left/Right, Home/End, Delete, Ctrl+A/E/U),
@@ -94,6 +106,63 @@ Build note: `build.ps1` passes `-mcpu=i686`. Without it the compiler may copy
 64-bit values through SSE registers even with `-mno-sse`, and the kernel never
 enables SSE, so those instructions fault as "Invalid opcode".
 
+### Programs
+
+Programs are written in Rust in `user/`. `build.ps1` compiles each
+`user/<name>.rs` (with `-C opt-level=z`, LTO and `panic=abort`, no standard
+library), links it at `0x40000000`, and embeds it in the kernel, which copies
+it to `/bin/<name>` at boot. Type its name in the shell to run it:
+
+| Program | What it shows |
+| --- | --- |
+| `hello [args]` | Ring 3 works: prints its process ID and arguments |
+| `guess` | Reading typed input: a number-guessing game |
+| `primes [limit]` | A CPU-bound program; the timer still preempts it |
+| `crashme null\|kernel\|port\|halt\|divide\|stack\|pointer` | Each kind of fault stops only the program |
+
+To add one, create `user/myprog.rs`:
+
+```rust
+#![no_std]
+#![no_main]
+
+mod sys;
+use sys::*;
+
+fn main(args: Args) -> i32 {
+    print("Hi, ");
+    print(args.get(1));
+    print("!\n");
+    0 // exit code
+}
+```
+
+`user/sys.rs` is the runtime: `print`, `print_num`, `read_line`, `get_key`,
+`sleep`, `time_ms`, `pid`, `alloc`, `read_file`, `write_file`,
+`append_file`, `parse_int` and `exit`. It avoids `core::fmt` to keep
+programs to a few KiB.
+
+System calls (`int 0x80`; eax = number, ebx/ecx/edx = arguments, result in
+eax, -1 on error):
+
+| eax | Call | Arguments |
+| --- | --- | --- |
+| 0 | exit | code |
+| 1 | write | buffer, length |
+| 2 | read_line | buffer, capacity; returns the length |
+| 3 | get_key | (blocks until a key) |
+| 4 | sleep | milliseconds |
+| 5 | time | milliseconds since boot |
+| 6 | getpid | |
+| 7 | sbrk | bytes; returns the old end of the program's memory |
+| 8 | read_file | path, buffer, capacity; returns the file size |
+| 9, 10 | write_file, append_file | path, buffer, length |
+
+Memory layout: the kernel's 1:1 map of RAM below 1 GiB and its heap at
+`0xD0000000` appear in every address space but only ring 0 may use them.
+Programs get 1-3 GiB: code from `0x40000000`, memory from `sbrk` after it,
+and a 32 KiB stack ending at `0xC0000000`.
+
 ### Source map
 
 | File | Purpose |
@@ -111,6 +180,9 @@ enables SSE, so those instructions fault as "Invalid opcode".
 | `shell.c` | Line editor, completion, parsing, `>` redirection |
 | `commands.c` | Every shell command |
 | `vi.c` | The vi editor |
+| `process.c` | Program loading (ELF), system calls, program faults |
+| `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
+| `user/*.rs` | The programs in `/bin` |
 | `kernel.c` | Boot sequence |
 
 ## Early lessons
@@ -207,11 +279,10 @@ Experiments:
 
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
-filesystem saved to disk, the real-time clock, an interactive shell, and vi.
+filesystem saved to disk, the real-time clock, an interactive shell, vi, and
+Rust programs running in ring 3 with system calls.
 
 Next:
 
-1. User processes: separate page directories, ring 3, a TSS, and system calls
-   through `int 0x80`.
-2. Load programs from the disk.
-3. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
+1. Run programs in the background (`program &`) and let them start others.
+2. Boot from a disk image with GRUB instead of QEMU's `-kernel`.

@@ -154,8 +154,9 @@ static void cmd_help(int argc, char **argv)
         fail("help", argv[1], "no such command");
         return;
     }
-    static const char *const groups[] = {"Files", "Time", "System", "Shell"};
-    for (unsigned g = 0; g < 4; ++g) {
+    static const char *const groups[] = {"Files", "Time", "System", "Shell", "Programs"};
+    struct fs_node *bin = fs_lookup(shell_cwd, "/bin");
+    for (unsigned g = 0; g < 5; ++g) {
         uint8_t saved = console_get_color();
         console_set_color(HEADING_COLOR);
         kprintf("%-8s", groups[g]);
@@ -172,10 +173,18 @@ static void cmd_help(int argc, char **argv)
             kprintf("%s ", shell_commands[i].name);
             column += length;
         }
+        /* Programs in /bin, which run in ring 3 with their own memory. */
+        for (struct fs_node *c = g == 4 && bin ? bin->children : 0; c; c = c->next) {
+            if (!c->is_dir) {
+                kprintf("%s ", c->name);
+                column += (unsigned)strlen(c->name) + 1;
+            }
+        }
         kprintf("\n");
     }
     kprintf("\n'help <command>' explains one. 'command > file' saves output, >> appends.\n"
-            "Keys: Up/Down history, Left/Right/Home/End edit, Tab completes, Ctrl+L clears.\n");
+            "Keys: Up/Down history, Left/Right/Home/End edit, Tab completes, Ctrl+L clears.\n"
+            "Programs run in their own protected memory; Ctrl+C stops one.\n");
 }
 
 static void cmd_clear(int argc, char **argv)
