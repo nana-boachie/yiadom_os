@@ -29,4 +29,10 @@ void console_draw(unsigned start, const char *text, unsigned cursor);
    editor can notice when another task printed over its input line. */
 uint32_t console_output_count(void);
 
+/* Full-screen programs such as vi: write text at a screen position (no
+   wrapping, no serial mirror) and place the cursor. Rows 1-24 are theirs;
+   row 0 stays the status bar. Call console_clear() when finished. */
+void console_put(unsigned row, unsigned column, const char *text, uint8_t attribute);
+void console_place_cursor(unsigned row, unsigned column);
+
 #endif

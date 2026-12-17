@@ -153,3 +153,22 @@ uint32_t console_output_count(void)
 {
     return output_count;
 }
+
+void console_put(unsigned at_row, unsigned at_column, const char *text, uint8_t attribute)
+{
+    if (at_row < TOP || at_row >= HEIGHT)
+        return;
+    uint32_t flags = irq_save();
+    for (unsigned c = at_column; *text && c < WIDTH; ++c)
+        screen[at_row * WIDTH + c] = cell(*text++, attribute);
+    irq_restore(flags);
+}
+
+void console_place_cursor(unsigned at_row, unsigned at_column)
+{
+    uint32_t flags = irq_save();
+    row = at_row >= TOP && at_row < HEIGHT ? at_row : HEIGHT - 1;
+    column = at_column < WIDTH ? at_column : WIDTH - 1;
+    update_cursor();
+    irq_restore(flags);
+}

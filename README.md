@@ -43,10 +43,15 @@ clock, uptime, task count and free memory.
 - **Files**: an in-memory filesystem (lost on reboot) with `/home`, `/etc`
   and `/tmp`. The shell starts in `/home`.
 - **Clock**: the CMOS real-time clock drives `date` and the status bar.
+- **vi**: a full-screen editor. Normal, Insert, `:` and `/` modes; counts
+  (`3dd`, `5j`); `h j k l` and arrows, `w b 0 ^ $ gg G`, PageUp/PageDown;
+  `i a I A o O`, `x X dd dw D J r yy p P`; `u` undo (32 levels); `/text`,
+  `n`, `N`; `:w [name]`, `:q`, `:q!`, `:wq`, `:x`, `ZZ`, `:<line>`,
+  `:set nu` / `:set nonu`; Ctrl+G shows file info.
 
 | Group | Commands |
 | --- | --- |
-| Files | `ls`, `cd`, `pwd`, `mkdir [-p]`, `touch`, `cat`, `write`, `rm [-r]`, `mv`, `cp`, `tree`, `wc` |
+| Files | `ls`, `cd`, `pwd`, `mkdir [-p]`, `touch`, `cat`, `vi`, `write`, `rm [-r]`, `mv`, `cp`, `tree`, `wc` |
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
 | System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
 | Shell | `help [command]`, `clear`, `echo`, `history` |
@@ -87,6 +92,7 @@ enables SSE, so those instructions fault as "Invalid opcode".
 | `rtc.c`, `cpu.c`, `calc.c` | Real-time clock, CPUID, expression parser |
 | `shell.c` | Line editor, completion, parsing, `>` redirection |
 | `commands.c` | Every shell command |
+| `vi.c` | The vi editor |
 | `kernel.c` | Boot sequence |
 
 ## Early lessons
@@ -183,12 +189,11 @@ Experiments:
 
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
-filesystem, the real-time clock, and an interactive shell.
+filesystem, the real-time clock, an interactive shell, and vi.
 
 Next:
 
-1. A small text editor for files.
-2. User processes: separate page directories, ring 3, a TSS, and system calls
+1. User processes: separate page directories, ring 3, a TSS, and system calls
    through `int 0x80`.
-3. Save files to a disk image, then load programs from it.
-4. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
+2. Save files to a disk image, then load programs from it.
+3. Boot from a disk image with GRUB instead of QEMU's `-kernel`.

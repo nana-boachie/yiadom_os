@@ -11,6 +11,7 @@
 #include "rtc.h"
 #include "task.h"
 #include "timer.h"
+#include "vi.h"
 
 #define OS_VERSION "0.3"
 
@@ -423,6 +424,15 @@ static void tree(const struct fs_node *node, char *indent, unsigned depth)
     }
 }
 
+static void cmd_vi(int argc, char **argv)
+{
+    if (argc > 2) {
+        usage("vi");
+        return;
+    }
+    vi_edit(shell_cwd, argc > 1 ? argv[1] : 0);
+}
+
 static void cmd_tree(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : ".";
@@ -687,6 +697,7 @@ const struct command shell_commands[] = {
     {"rm", "Files", "rm [-r] path...", "Delete files, or folders with -r.", cmd_rm},
     {"mv", "Files", "mv from to", "Move or rename a file or folder.", cmd_mv},
     {"cp", "Files", "cp from to", "Copy a file.", cmd_cp},
+    {"vi", "Files", "vi [file]", "Edit a file. i inserts, Esc returns to commands, :wq saves and quits, :q! quits without saving.", cmd_vi},
     {"tree", "Files", "tree [path]", "Show a folder and everything inside it.", cmd_tree},
     {"wc", "Files", "wc file...", "Count lines, words and bytes.", cmd_wc},
     {"date", "Time", "date", "Show the date and time from the real-time clock.", cmd_date},
