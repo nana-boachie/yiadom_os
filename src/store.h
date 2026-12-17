@@ -10,7 +10,7 @@
    written does the header switch to it. A save cut off halfway leaves the
    previous one intact, and checksums catch damaged data. */
 
-enum store_status { STORE_NO_DISK, STORE_LOADED, STORE_FORMATTED, STORE_FAILED };
+enum store_status { STORE_NO_DISK, STORE_LOADED, STORE_FORMATTED, STORE_FAILED, STORE_SKIPPED };
 
 enum store_status store_init(void); /* call after fs_init */
 int store_sync(void);               /* 1 if saved or nothing to save */

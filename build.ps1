@@ -2,7 +2,9 @@
 # programs inside it and installs them into /bin at boot.
 # By default everything is optimised for size and stripped. Use -Debug for
 # an unoptimised kernel with symbols, easier to step through in a debugger.
-param([switch]$Debug)
+# It then makes build/yiadom.iso, a CD image that boots through GRUB, using
+# grub-mkrescue in WSL; -NoIso skips that (run.ps1 -Quick doesn't need it).
+param([switch]$Debug, [switch]$NoIso)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -69,4 +71,34 @@ try {
     $sizes = ($programs | ForEach-Object { "$_ $((Get-Item "build/user/$_").Length) B" }) -join ', '
     Write-Host "Built build/yiadom.elf ($([math]::Round($size / 1024, 1)) KiB) from $($sources.Count) source files"
     if ($programs.Count) { Write-Host "Programs: $sizes" }
+
+    # ---- GRUB boot image ---------------------------------------------------
+    # grub-mkrescue only runs on Linux, so it runs in WSL. Only the BIOS
+    # (i386-pc) GRUB and the modules the menu needs go in, to keep it small.
+    # WSL may print warnings on stderr; they must not stop the build.
+    function Invoke-Wsl {
+        $saved = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & wsl.exe @args 2>$null } finally { $ErrorActionPreference = $saved }
+    }
+    Remove-Item build/yiadom.iso -ErrorAction SilentlyContinue
+    if (-not $NoIso) {
+        $env:WSL_UTF8 = '1'
+        $hasGrub = (Get-Command wsl.exe -ErrorAction SilentlyContinue) -and
+            ((Invoke-Wsl -- sh -c 'command -v grub-mkrescue xorriso mformat | wc -l') -eq '3')
+        if (-not $hasGrub) {
+            Write-Warning ("No GRUB tools in WSL, so no build/yiadom.iso. In your WSL Linux run:`n" +
+                "  sudo pacman -S --needed grub libisoburn mtools   (Arch)`n" +
+                "  sudo apt install grub-pc-bin grub-common xorriso mtools   (Ubuntu/Debian)")
+        } else {
+            New-Item -ItemType Directory -Force -Path build/iso/boot/grub | Out-Null
+            Copy-Item build/yiadom.elf build/iso/boot/yiadom.elf
+            Copy-Item boot/grub.cfg build/iso/boot/grub/grub.cfg
+            Invoke-Wsl --cd $PSScriptRoot -- grub-mkrescue -d /usr/lib/grub/i386-pc -o build/yiadom.iso `
+                --install-modules='multiboot normal reboot iso9660 biosdisk configfile' `
+                --locales= --fonts= --themes= --compress=xz build/iso
+            if (-not (Test-Path build/yiadom.iso)) { throw 'grub-mkrescue failed to make build/yiadom.iso.' }
+            Write-Host "Built build/yiadom.iso ($([math]::Round((Get-Item build/yiadom.iso).Length / 1024)) KiB), boots through GRUB"
+        }
+    }
 } finally { Pop-Location }

@@ -17,6 +17,17 @@
 #include "task.h"
 #include "timer.h"
 
+/* True if the boot command line has `word` as a separate word. GRUB passes
+   the kernel's path first, then the options: "/boot/yiadom.elf fresh". */
+static int boot_option(const char *line, const char *word)
+{
+    size_t n = strlen(word);
+    for (const char *c = line; *c; ++c)
+        if ((c == line || c[-1] == ' ') && !strncmp(c, word, n) && (c[n] == ' ' || !c[n]))
+            return 1;
+    return 0;
+}
+
 static void ok(const char *what)
 {
     console_set_color(0x0A);
@@ -43,6 +54,10 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     loader[0] = 0;
     if (info->flags & MULTIBOOT_INFO_LOADER_NAME)
         strlcopy(loader, (const char *)info->boot_loader_name, sizeof loader);
+    char options[64];
+    options[0] = 0;
+    if (info->flags & MULTIBOOT_INFO_CMDLINE)
+        strlcopy(options, (const char *)info->cmdline, sizeof options);
 
     console_set_color(0x0B);
     kprintf("  __   ___           _                    ___  ____\n"
@@ -64,7 +79,10 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     ok("Paging on; page 0 unmapped to catch null pointers");
 
     fs_init();
-    switch (store_init()) {
+    switch (boot_option(options, "fresh") ? STORE_SKIPPED : store_init()) {
+    case STORE_SKIPPED:
+        ok("Fresh start: saved files left on disk, not loaded or changed");
+        break;
     case STORE_LOADED:
         ok("Files loaded from disk");
         break;

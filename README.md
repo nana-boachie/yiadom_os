@@ -15,12 +15,34 @@ rustup target add i586-unknown-linux-gnu
 
 Without Rust the kernel still builds, just with an empty `/bin`.
 
+To boot through GRUB, as a real PC would, the build also needs GRUB's image
+tools in WSL (once):
+
+```powershell
+wsl -d archlinux -- sudo pacman -S --needed grub libisoburn mtools
+```
+
+(On Ubuntu or Debian: `sudo apt install grub-pc-bin grub-common xorriso mtools`.)
+
 ```powershell
 .\run.ps1
 ```
 
-This builds `build/yiadom.elf` and boots it in QEMU. To compile without running,
-use `.\build.ps1`. QEMU loads the Multiboot ELF directly. Close QEMU to stop.
+This builds `build/yiadom.elf` and `build/yiadom.iso` (a bootable CD image,
+about 700 KiB, made by `grub-mkrescue` in WSL) and boots the CD in QEMU. GRUB
+shows a menu for 3 seconds:
+
+- **Yiadom OS**: the normal boot.
+- **Yiadom OS (fresh start: ignore saved files)**: boots with empty files and
+  doesn't read or change the disk, so your saved files are still there next
+  time. GRUB passes `fresh` on the kernel's command line.
+- **Reboot**.
+
+`.\run.ps1 -Quick` skips GRUB and has QEMU load the kernel directly (faster,
+and works without the GRUB tools; `run.ps1` also falls back to this when it
+can't make the ISO). To compile without running, use `.\build.ps1`
+(`-NoIso` skips the CD image). The menu is in `boot/grub.cfg`. Close QEMU to
+stop.
 
 Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
 it to start over with a fresh disk.
@@ -209,6 +231,7 @@ and a 32 KiB stack ending at `0xC0000000`.
 | File | Purpose |
 | --- | --- |
 | `boot.S`, `linker.ld` | Multiboot entry, boot stack, memory layout |
+| `boot/grub.cfg` (top folder) | The GRUB menu |
 | `gdt.c`, `idt.c`, `isr.S` | Segments, interrupt table, entry stubs, panics |
 | `pic.c`, `timer.c`, `keyboard.c` | Interrupt controller and drivers |
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
@@ -323,10 +346,11 @@ Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
 filesystem saved to disk, the real-time clock, an interactive shell, vi,
 Rust programs running in ring 3 with system calls, background jobs with
-programs that start other programs, and pipes.
+programs that start other programs, pipes, and booting through GRUB.
 
 Next:
 
-1. Boot from a disk image with GRUB instead of QEMU's `-kernel`.
-2. Let programs list folders and work with files by handle (open, read,
+1. Let programs list folders and work with files by handle (open, read,
    close), so tools like `ls` and `cat` can be programs too.
+2. Boot on real hardware from a USB stick (the same GRUB image, written to
+   the stick).

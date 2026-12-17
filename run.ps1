@@ -1,5 +1,9 @@
+# Builds Yiadom OS and boots it in QEMU: through GRUB from build/yiadom.iso,
+# like a real PC, or with -Quick straight into the kernel (QEMU's -kernel),
+# which is faster and doesn't need the GRUB tools in WSL.
+param([switch]$Quick)
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/build.ps1"
+& "$PSScriptRoot/build.ps1" -NoIso:$Quick
 $qemu = Get-Command qemu-system-i386 -ErrorAction SilentlyContinue
 if ($qemu) { $qemuPath = $qemu.Source }
 elseif (Test-Path 'C:\Program Files\qemu\qemu-system-i386.exe') { $qemuPath = 'C:\Program Files\qemu\qemu-system-i386.exe' }
@@ -14,5 +18,13 @@ if (-not (Test-Path $disk)) {
     Write-Host 'Created a new 4 MiB disk image: yiadom-disk.img'
 }
 
-& $qemuPath -m 32M -no-reboot -no-shutdown -kernel "$PSScriptRoot/build/yiadom.elf" -drive "file=$disk,format=raw,index=0,media=disk"
+$iso = Join-Path $PSScriptRoot 'build/yiadom.iso'
+if (-not $Quick -and (Test-Path $iso)) {
+    # The disk stays the first hard disk; the CD is on the second IDE channel.
+    $boot = @('-cdrom', $iso, '-boot', 'd')
+} else {
+    if (-not $Quick) { Write-Warning 'No GRUB image, booting the kernel directly instead.' }
+    $boot = @('-kernel', "$PSScriptRoot/build/yiadom.elf")
+}
+& $qemuPath -m 32M -no-reboot -no-shutdown @boot -drive "file=$disk,format=raw,index=0,media=disk"
 if ($LASTEXITCODE -ne 0) { throw 'QEMU exited with an error.' }
