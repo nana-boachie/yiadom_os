@@ -17,4 +17,21 @@ struct terminal;
 int desktop_cell_at(const struct terminal *t, int32_t *x, int32_t *y);
 void desktop_panic(void);             /* draws everything now: the system is halting */
 
+/* Program windows: a tile a program draws in, with a queue of events. */
+enum { DRAW_FILL = 1, DRAW_LINE, DRAW_TEXT };
+struct window_draw {
+    uint32_t op;
+    int32_t x, y, w, h;      /* a rectangle; a line goes from (x, y) to (w, h) */
+    uint32_t color, background; /* 0xRRGGBB */
+    const char *text;
+    uint32_t length;
+};
+struct window_event;
+struct task;
+struct terminal *desktop_window_open(struct task *owner); /* 0: no desktop, or no room */
+void desktop_window_draw(struct terminal *w, const struct window_draw *draw, uint32_t count);
+/* The next event, waiting up to timeout_ms (0xFFFFFFFF: forever); 0 if none came. */
+int desktop_window_wait(struct terminal *w, struct window_event *event, uint32_t timeout_ms);
+void desktop_window_closed(struct terminal *w); /* by the program, or it ended */
+
 #endif

@@ -201,7 +201,8 @@ static void cmd_help(int argc, char **argv)
             "'name &' runs one in the background (see jobs, fg, kill %%1).\n");
     if (desktop_active())
         kprintf("Desktop: Alt+Enter new terminal, Alt+Q or exit closes one, Alt+Tab/arrows/1-8\n"
-                "or a click moves between them, Alt+M makes one the main, Alt+F full screen.\n");
+                "or a click moves between them, Alt+M makes one the main, Alt+F full screen.\n"
+                "Alt+H shows all the desktop keys. Try 'clock &', 'paint &' or 'snake'.\n");
 }
 
 static void cmd_clear(int argc, char **argv)

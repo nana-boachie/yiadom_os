@@ -1,5 +1,6 @@
 #include "process.h"
 #include "console.h"
+#include "desktop.h"
 #include "fs.h"
 #include "heap.h"
 #include "idt.h"
@@ -29,7 +30,8 @@ enum {
     SYS_GETPID, SYS_SBRK, SYS_READ_FILE, SYS_WRITE_FILE, SYS_APPEND_FILE,
     SYS_SPAWN, SYS_WAIT, SYS_OPEN, SYS_CLOSE, SYS_READ, SYS_WRITE_TO, SYS_SEEK, SYS_STAT,
     SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR, SYS_DATE, SYS_CHANGE_DIR,
-    SYS_CURRENT_DIR, SYS_MOUSE,
+    SYS_CURRENT_DIR, SYS_MOUSE, SYS_WINDOW_OPEN, SYS_WINDOW_DRAW, SYS_WINDOW_EVENT,
+    SYS_WINDOW_CLOSE,
 };
 
 /* An open file or folder. Folders are read one entry at a time. */
@@ -73,6 +75,7 @@ struct process {
     uint32_t parent;            /* pid of the program that started it; 0 = shell */
     uint32_t group;             /* the shell command line it belongs to */
     struct terminal *term;      /* the terminal it was started in */
+    struct terminal *window;    /* its window on the desktop, if it opened one */
     struct pipe *in, *pipe_out;  /* | or < input, | output; 0 = the terminal */
     struct task_wait wait;
     uint8_t job;                /* shell job number, 0 if it is not a job */
@@ -702,6 +705,10 @@ void process_task_ended(struct task *t)
     p->in = p->pipe_out = 0;
     pipe_close(in, 0);
     pipe_close(out, 1);
+    if (p->window) {
+        desktop_window_closed(p->window);
+        p->window = 0;
+    }
 }
 
 /* ---- system calls ------------------------------------------------------ */
@@ -1191,6 +1198,46 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
             strlcopy((char *)a, me->cwd, b);
             result = (int32_t)strlen(me->cwd);
         }
+        break;
+    case SYS_WINDOW_OPEN: /* a window of its own; 0, or -1 if there is no desktop or room */
+        if (!me->window)
+            me->window = desktop_window_open(self);
+        result = me->window ? 0 : -1;
+        break;
+    case SYS_WINDOW_DRAW: { /* draws b records from a */
+        if (!me->window || b > 4096 || !user_range(a, b * sizeof(struct window_draw)))
+            break;
+        for (uint32_t i = 0; i < b; ++i) {
+            struct window_draw d;
+            char text[MAX_COLUMNS];
+            memcpy(&d, (const void *)(a + i * sizeof d), sizeof d);
+            if (d.op == DRAW_TEXT) {
+                if (d.length > sizeof text)
+                    d.length = sizeof text;
+                if (!user_range((uint32_t)d.text, d.length))
+                    break;
+                memcpy(text, d.text, d.length);
+                d.text = text;
+            }
+            desktop_window_draw(me->window, &d, 1);
+        }
+        result = 0;
+        break;
+    }
+    case SYS_WINDOW_EVENT: { /* the next event into c, waiting up to a ms; 1, or 0 on timeout */
+        struct window_event e;
+        if (!me->window || !user_range(c, sizeof e))
+            break;
+        result = desktop_window_wait(me->window, &e, a);
+        memcpy((void *)c, &e, sizeof e);
+        break;
+    }
+    case SYS_WINDOW_CLOSE:
+        if (me->window) {
+            desktop_window_closed(me->window);
+            me->window = 0;
+        }
+        result = 0;
         break;
     case SYS_MOUSE: { /* state; with b = 1, first waits until it changes from a */
         if (!mouse_present() || !user_range(c, sizeof(struct mouse_state)))

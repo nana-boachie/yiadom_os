@@ -41,6 +41,10 @@ const DATE: u32 = 24;
 const CHANGE_DIR: u32 = 25;
 const CURRENT_DIR: u32 = 26;
 const MOUSE: u32 = 27;
+const WINDOW_OPEN: u32 = 28;
+const WINDOW_DRAW: u32 = 29;
+const WINDOW_EVENT: u32 = 30;
+const WINDOW_CLOSE: u32 = 31;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -573,4 +577,156 @@ pub extern "C" fn _start(argc: usize, argv: *const *const u8) -> ! {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     print("\nThe program panicked.\n");
     exit(101)
+}
+
+// ---- windows on the desktop ------------------------------------------------
+
+pub const KEY_UP: u16 = 0x80;
+pub const KEY_DOWN: u16 = 0x81;
+pub const KEY_LEFT: u16 = 0x82;
+pub const KEY_RIGHT: u16 = 0x83;
+
+/// What happened in a window.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Event {
+    /// Draw everything again: the window is new, moved or resized (width, height).
+    Redraw(i32, i32),
+    Key(u16),
+    MouseDown(i32, i32, u32),
+    MouseUp(i32, i32, u32),
+    /// The pointer moved; buttons held (1 left, 2 right, 4 middle).
+    MouseMove(i32, i32, u32),
+    /// Alt+Q: save if you like, then return. Programs that don't are stopped after 3 s.
+    Close,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Draw {
+    op: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    color: u32,
+    background: u32,
+    text: u32,
+    length: u32,
+}
+
+#[repr(C)]
+struct RawEvent {
+    kind: u16,
+    key: u16,
+    x: i16,
+    y: i16,
+    buttons: u32,
+}
+
+const BATCH: usize = 64;
+
+/// A tile on the desktop that this program draws in with 0xRRGGBB colours.
+/// Drawing is collected and sent to the kernel in batches.
+pub struct Window {
+    queue: [Draw; BATCH],
+    queued: usize,
+}
+
+impl Window {
+    /// None when there is no desktop (text mode) or all 8 tiles are in use.
+    pub fn open() -> Option<Window> {
+        if syscall(WINDOW_OPEN, 0, 0, 0) < 0 {
+            return None;
+        }
+        let empty = Draw { op: 0, x: 0, y: 0, w: 0, h: 0, color: 0, background: 0, text: 0, length: 0 };
+        Some(Window { queue: [empty; BATCH], queued: 0 })
+    }
+
+    fn push(&mut self, draw: Draw) {
+        if self.queued == BATCH {
+            self.flush();
+        }
+        self.queue[self.queued] = draw;
+        self.queued += 1;
+    }
+
+    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        self.push(Draw { op: 1, x, y, w, h, color, background: 0, text: 0, length: 0 });
+    }
+
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
+        self.push(Draw { op: 2, x: x0, y: y0, w: x1, h: y1, color, background: 0, text: 0, length: 0 });
+    }
+
+    /// Text in the 8 x 16 font; (x, y) is the top left of the first letter.
+    pub fn text(&mut self, x: i32, y: i32, text: &str, color: u32, background: u32) {
+        let length = text.len() as u32;
+        self.push(Draw { op: 3, x, y, w: 0, h: 0, color, background, text: text.as_ptr() as u32, length });
+        self.flush(); // `text` may not live until a later flush
+    }
+
+    /// Sends what has been drawn so far to the screen.
+    pub fn flush(&mut self) {
+        if self.queued > 0 {
+            syscall(WINDOW_DRAW, self.queue.as_ptr() as u32, self.queued as u32, 0);
+            self.queued = 0;
+        }
+    }
+
+    /// The next event, waiting at most `timeout_ms` (None: it timed out).
+    pub fn event(&mut self, timeout_ms: u32) -> Option<Event> {
+        self.flush();
+        let mut raw = RawEvent { kind: 0, key: 0, x: 0, y: 0, buttons: 0 };
+        if syscall(WINDOW_EVENT, timeout_ms, 0, &mut raw as *mut RawEvent as u32) != 1 {
+            return None;
+        }
+        let (x, y, b) = (raw.x as i32, raw.y as i32, raw.buttons);
+        Some(match raw.kind {
+            1 => Event::Redraw(x, y),
+            2 => Event::Key(raw.key),
+            3 => Event::MouseDown(x, y, b),
+            4 => Event::MouseUp(x, y, b),
+            5 => Event::MouseMove(x, y, b),
+            _ => Event::Close,
+        })
+    }
+
+    /// Waits for as long as it takes.
+    pub fn wait(&mut self) -> Event {
+        loop {
+            if let Some(event) = self.event(u32::MAX) {
+                return event;
+            }
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.flush();
+        syscall(WINDOW_CLOSE, 0, 0, 0);
+    }
+}
+
+/// Writes a number into `buffer` and returns it as text.
+pub fn num_text(value: i64, buffer: &mut [u8; 20]) -> &str {
+    let mut digits = [0u8; 20];
+    let (mut n, mut count) = (value.unsigned_abs(), 0);
+    loop {
+        digits[count] = b'0' + (n % 10) as u8;
+        count += 1;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let mut at = 0;
+    if value < 0 {
+        buffer[0] = b'-';
+        at = 1;
+    }
+    for i in 0..count {
+        buffer[at + i] = digits[count - 1 - i];
+    }
+    core::str::from_utf8(&buffer[..at + count]).unwrap_or("")
 }

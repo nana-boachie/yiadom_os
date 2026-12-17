@@ -12,6 +12,7 @@ static struct terminal text_terminal = {
     .color = 0x07, .hardware_cursor = 1, .capture_from = 0xFFFFFFFF, .drawn_cursor = -1,
 };
 static struct terminal *focused = &text_terminal;
+static struct terminal *last_text; /* the focused terminal, when a window has the focus */
 static uint16_t *status_cells = (uint16_t *)0xB8000; /* VGA row 0 until the desktop starts */
 static unsigned status_width = VGA_WIDTH;
 
@@ -61,6 +62,8 @@ void console_free_terminal(struct terminal *t)
 {
     if (focused == t)
         focused = 0;
+    if (last_text == t)
+        last_text = 0;
     kfree(t->cells);
     kfree(t->shown);
     kfree(t);
@@ -111,7 +114,9 @@ struct terminal *console_terminal_of(const struct task *task)
 {
     if (task && task->term)
         return task->term;
-    return focused ? focused : &text_terminal; /* no terminal open: nowhere visible */
+    if (focused && !focused->is_window)
+        return focused;
+    return last_text ? last_text : &text_terminal; /* no terminal open: nowhere visible */
 }
 
 struct terminal *console_terminal(void)
@@ -127,6 +132,8 @@ struct terminal *console_focused(void)
 void console_focus(struct terminal *t)
 {
     focused = t;
+    if (t && !t->is_window)
+        last_text = t;
 }
 
 int console_closing(void)
@@ -192,7 +199,7 @@ static void put(struct terminal *t, char c)
 
 void console_write_to(struct terminal *t, const char *text)
 {
-    if (!t)
+    if (!t || t->is_window) /* a program's window has no text */
         return;
     uint32_t flags = irq_save();
     while (*text)

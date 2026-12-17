@@ -69,6 +69,7 @@ clock, uptime, task count, free memory and a button per terminal.
   | Alt+Tab, Alt+arrows, Alt+1..8, a click | Move the focus |
   | Alt+M | Make the focused terminal the main (left) one |
   | Alt+F | Show the focused terminal full screen, and back |
+  | Alt+H | Show all these keys on screen (the top bar reminds you) |
 
   Each terminal has its own shell, folder, history, variables, jobs and
   Ctrl+C. Programs print to the terminal they were started in, even when it
@@ -213,6 +214,38 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `cal [month year]` | A calendar from the real-time clock, today highlighted |
 | `find [folder] [text]` | Every path below a folder whose name contains `text` |
 | `clicks [n]` | Waits for mouse clicks and says where they were |
+| `clock` | A window with an analogue clock and the date |
+| `paint [file]` | A window to draw in: click a colour, left paints, right erases; `s` saves (default `/home/picture.pnt`), `c` clears, `q` or Alt+Q saves and quits |
+| `snake` | An original snake-style game in a window: arrows or WASD, `p` pauses, Space plays again |
+
+#### Windows
+
+On the desktop a program can open a window: a tile of its own that it draws
+in, placed like a terminal (Alt+Q, Alt+M, Alt+F and clicks work on it). Start
+it with `&` to keep using the terminal. In Rust:
+
+```rust
+let mut w = Window::open().unwrap();      // None in text mode or with 8 tiles open
+loop {
+    match w.wait() {                        // or w.event(ms): None when the time is up
+        Event::Redraw(width, height) => {   // new, moved or resized: draw everything
+            w.fill(0, 0, width, height, 0x16191E);
+            w.text(10, 10, "hello", 0xFFFFFF, 0x16191E);
+            w.line(0, 40, width, 40, 0x6FA8F5);
+        }
+        Event::Key(k) => { /* letters, or KEY_UP .. KEY_RIGHT; 3 is Ctrl+C */ }
+        Event::MouseDown(x, y, buttons) | Event::MouseMove(x, y, buttons) => {}
+        Event::Close => return 0,           // Alt+Q: stopped anyway after 3 s
+        _ => {}
+    }
+}
+```
+
+Drawing is batched (64 shapes a system call) and clipped to the window; the
+kernel's font does the text, so programs carry none. The window closes when
+the program ends. Nothing is kept for a window: when it moves or another tile
+covers it, the program gets `Redraw` and draws again, which keeps memory use
+tiny (`clock` is 4.6 KB, `paint` 3.8 KB).
 
 Each program's first `//!` line is its help: `help ls` shows it.
 
@@ -243,7 +276,8 @@ pipe), `read_line` (None at the end of input), `read_input`,
 `File` (`open` with `READ_ONLY`, `WRITE_ONLY`, `CREATE`, `TRUNCATE`,
 `APPEND`; `read`, `write`, `seek`, `next_entry` for folders; closed when
 dropped), `stat`, `make_dir`, `remove`, `rename`, `error_text`, `fail`,
-`set_color`, `date`, `change_dir`, `current_dir`, `mouse`, `mouse_wait`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
+`set_color`, `date`, `change_dir`, `current_dir`, `mouse`, `mouse_wait`, `Window` and
+`Event` (see Windows above), `num_text`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
 `parse_int`, `has_flag`, `option_num`, `join_path`, `base_name` and `exit`. It avoids `core::fmt` to keep
 programs to a few KiB.
 
@@ -277,6 +311,10 @@ eax, -1 on error):
 | 25 | change_dir | path: the program's own folder (programs it starts begin there) |
 | 26 | current_dir | buffer, capacity; returns the path's length |
 | 27 | mouse | last events count, wait (1 = until it changes), buffer for x, y, buttons, events |
+| 28 | window_open | opens this program's window; -1 in text mode or with no free tile |
+| 29 | window_draw | records, count: each 40 bytes (op 1 fill, 2 line, 3 text; x, y, w, h, colour, background, text, length) |
+| 30 | window_event | timeout in ms (0xFFFFFFFF: forever), -, buffer for type, key, x, y, buttons; 1, or 0 on timeout |
+| 31 | window_close | closes the window (also done when the program ends) |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -302,7 +340,7 @@ and a 32 KiB stack ending at `0xC0000000`.
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
 | `console.c`, `serial.c`, `kprintf.c` | Terminals (cells, cursor, keys, jobs per terminal), text output |
-| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop, status bar and pointer |
+| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop, status bar, pointer, Alt+H help and program windows |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
 | `fs.c` | Filesystem tree, saving and loading it as one block |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
@@ -415,12 +453,11 @@ Rust programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
 date and folder calls for programs, a PS/2 mouse, and a tiling desktop of
-terminals in graphics mode.
+terminals in graphics mode, and windows that Rust programs draw in.
 
 Next:
 
-1. Window calls for programs, so Rust programs can draw in a tile of their
-   own (a paint program, a clock).
+1. More window programs: a file browser and a text viewer.
 2. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick). Real graphics cards have no Bochs adapter, so the desktop
    would need GRUB to set the screen mode and a font of its own; until then

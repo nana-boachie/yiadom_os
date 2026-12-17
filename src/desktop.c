@@ -10,6 +10,8 @@
 #include "process.h"
 #include "shell.h"
 #include "task.h"
+#include "timer.h"
+#include "heap.h"
 
 enum {
     WIDTH = 1024, HEIGHT = 768, MAX_TERMINALS = 8,
@@ -32,10 +34,14 @@ static const char *const pointer[POINTER_H] = {
 
 static struct terminal *terms[MAX_TERMINALS];
 static int count, focus, zoomed, active, relayout, pointer_drawn;
+static int help_shown, help_drawn; /* the Alt+H key list */
 static int32_t pointer_x, pointer_y;
 static uint32_t under[POINTER_W * POINTER_H], last_buttons;
 static uint16_t bar[MAX_COLUMNS], bar_shown[MAX_COLUMNS];
 static uint16_t status_text[MAX_COLUMNS]; /* the status task writes here */
+static struct terminal *pending[MAX_TERMINALS], *captured;
+static int pending_count;
+static uint32_t mouse_buttons;
 static volatile uint8_t hotkeys[16];
 static volatile unsigned hot_head, hot_tail;
 
@@ -72,7 +78,7 @@ static void place(struct terminal *t, int32_t x, int32_t y, int32_t w, int32_t h
     t->width = w;
     t->height = h;
     t->repaint = 1;
-    if (w <= 0)
+    if (w <= 0 || t->is_window)
         return;
     unsigned columns = (unsigned)(w - 2 * INSET) / 8, rows = (unsigned)(h - 2 * INSET) / 16;
     if (columns != t->columns || rows != t->rows)
@@ -84,10 +90,11 @@ static void layout(void)
 {
     int32_t top = BAR + GAP, w = WIDTH - 2 * GAP, h = HEIGHT - top - GAP;
     gfx_fill(0, BAR, WIDTH, HEIGHT - BAR, BACKGROUND);
+    help_drawn = 0; /* the panel, if shown, is drawn again on top */
     for (int i = 0; i < count; ++i)
         place(terms[i], 0, 0, 0, 0);
     if (count == 0) {
-        const char *hint = "No terminals open. Press Alt+Enter for one.";
+        const char *hint = "No terminals open. Press Alt+Enter for one, or Alt+H for all the keys.";
         gfx_text((WIDTH - (int32_t)strlen(hint) * 8) / 2, HEIGHT / 2, hint, palette[8], BACKGROUND);
     } else if (count == 1 || zoomed) {
         place(terms[zoomed ? focus : 0], GAP, top, w, h);
@@ -115,6 +122,17 @@ static void draw_terminal(struct terminal *t, int focused)
 {
     if (t->width <= 0)
         return;
+    if (t->is_window) { /* its program draws the inside */
+        if (t->repaint) {
+            uint32_t flags = irq_save();
+            gfx_fill(t->x + BORDER, t->y + BORDER, t->width - 2 * BORDER, t->height - 2 * BORDER, palette[0]);
+            t->repaint = 0;
+            t->redraw = 1;
+            irq_restore(flags);
+        }
+        gfx_frame(t->x, t->y, t->width, t->height, BORDER, focused ? FOCUS_EDGE : EDGE);
+        return;
+    }
     int32_t ox = t->x + INSET, oy = t->y + INSET;
     unsigned columns = t->columns, rows = t->rows, cells = columns * rows;
     if (t->repaint) {
@@ -177,6 +195,16 @@ static void draw_bar(void)
         bar[at] = bar[at + 2] = (uint16_t)(' ' | attribute << 8);
         bar[at + 1] = (uint16_t)(('1' + i) | attribute << 8);
     }
+    /* a reminder of the help key, where the status text leaves room */
+    static const char reminder[] = "Alt+H help";
+    unsigned start = MAX_COLUMNS - (unsigned)count * 3 - 2 - (sizeof reminder - 1);
+    int room = 1;
+    for (unsigned i = start - 1; i < start + sizeof reminder - 1; ++i)
+        if ((bar[i] & 0xFF) != ' ')
+            room = 0;
+    if (room)
+        for (unsigned i = 0; i < sizeof reminder - 1; ++i)
+            bar[start + i] = (uint16_t)(reminder[i] | ((bar[start + i] >> 8 & 0xF0) | 0x0B) << 8);
     for (unsigned i = 0; i < MAX_COLUMNS; ++i)
         if (bar[i] != bar_shown[i]) {
             draw_cell((int32_t)i * 8, 0, bar[i]);
@@ -209,18 +237,67 @@ static void show_pointer(int32_t x, int32_t y)
     pointer_drawn = 1;
 }
 
+static const char *const help_lines[] = {
+    "Yiadom desktop keys",
+    "",
+    "Alt+Enter      open a terminal (up to 8 tiles)",
+    "Alt+Q, exit    close the focused tile",
+    "Alt+Tab        next tile; Alt+Shift+Tab goes back",
+    "Alt+arrows     move between tiles",
+    "Alt+1 .. 8     go to tile 1 .. 8 (the numbers up top)",
+    "Alt+M          make this tile the big one on the left",
+    "Alt+F          this tile full screen, and back",
+    "Click          focus a tile, or a number on the top bar",
+    "Ctrl+C         stop the program in this terminal",
+    "Alt+H          show or hide these keys",
+    "",
+    "The first tile fills the left half; the rest stack",
+    "on the right. Type 'help' in a terminal for commands.",
+    "In QEMU: click into the window first so Windows",
+    "doesn't take Alt+Tab; Ctrl+Alt+G frees the mouse.",
+};
+
+static void draw_help(void)
+{
+    enum { LINES = sizeof help_lines / sizeof help_lines[0], PANEL_W = 61 * 8, PANEL_H = (LINES + 4) * 16 };
+    int32_t x = (WIDTH - PANEL_W) / 2, y = (HEIGHT - PANEL_H) / 2;
+    gfx_fill(x, y, PANEL_W, PANEL_H, palette[0]);
+    gfx_frame(x, y, PANEL_W, PANEL_H, BORDER, FOCUS_EDGE);
+    for (int i = 0; i < LINES; ++i)
+        gfx_text(x + 3 * 8, y + (i + 1) * 16 + 8, help_lines[i], i == 0 ? FOCUS_EDGE : palette[7], palette[0]);
+    gfx_text(x + 3 * 8, y + PANEL_H - 24, "Press Alt+H or click to close.", palette[8], palette[0]);
+    help_drawn = 1;
+}
+
+static void toggle_help(void)
+{
+    help_shown = !help_shown;
+    help_drawn = 0;
+    if (!help_shown)
+        relayout = 1; /* repaint what the panel covered */
+}
+
 static void render(void)
 {
     struct mouse_state m;
     mouse_get(&m);
+    uint32_t flags = irq_save(); /* programs draw in their windows too */
     hide_pointer();
     if (relayout)
         layout();
+    irq_restore(flags);
     draw_bar();
-    for (int i = 0; i < count; ++i)
-        draw_terminal(terms[i], i == focus);
+    if (help_shown) {
+        if (!help_drawn)
+            draw_help();
+    } else {
+        for (int i = 0; i < count; ++i)
+            draw_terminal(terms[i], i == focus);
+    }
+    flags = irq_save();
     if (mouse_present())
         show_pointer(m.x, m.y);
+    irq_restore(flags);
 }
 
 void desktop_panic(void)
@@ -300,9 +377,13 @@ static void reap(int i)
     task_for_each(find_tasks, &f);
     for (int k = 0; k < f.n; ++k)
         task_kill(f.ids[k]);
+    uint32_t flags = irq_save(); /* the mouse interrupt looks at terms[] */
     for (int k = i; k < count - 1; ++k)
         terms[k] = terms[k + 1];
     --count;
+    if (captured == t)
+        captured = 0;
+    irq_restore(flags);
     console_free_terminal(t);
     zoomed = 0;
     relayout = 1;
@@ -316,6 +397,13 @@ static void reap(int i)
 
 static void close_terminal(struct terminal *t)
 {
+    if (t->is_window) { /* ask the program; stop it if it hasn't gone in 3 s */
+        if (!t->close_asked) {
+            t->close_deadline = timer_ticks() + 3 * TIMER_HZ;
+            t->close_asked = 1;
+        }
+        return;
+    }
     if (t->closing)
         return;
     t->closing = 1;
@@ -325,6 +413,12 @@ static void close_terminal(struct terminal *t)
 
 static void handle(int key)
 {
+    if (key == 'h') {
+        toggle_help();
+        return;
+    }
+    if (help_shown)
+        toggle_help(); /* any desktop key closes it first */
     switch (key) {
     case '\n': open_terminal(0); break;
     case 'q': if (count) close_terminal(terms[focus]); break;
@@ -333,9 +427,11 @@ static void handle(int key)
     case 'f': zoomed = !zoomed && count > 1; relayout = 1; break;
     case 'm':
         if (focus > 0) {
+            uint32_t flags = irq_save();
             struct terminal *t = terms[focus];
             terms[focus] = terms[0];
             terms[0] = t;
+            irq_restore(flags);
             set_focus(0);
             relayout = 1;
         }
@@ -348,6 +444,10 @@ static void handle(int key)
 
 static void click(int32_t x, int32_t y)
 {
+    if (help_shown) {
+        toggle_help();
+        return;
+    }
     if (y < BAR) { /* a terminal's button on the status bar */
         int i = (int)((x / 8 - (MAX_COLUMNS - count * 3 - 1)) / 3);
         if (x / 8 >= MAX_COLUMNS - count * 3 - 1)
@@ -359,6 +459,180 @@ static void click(int32_t x, int32_t y)
         if (t->width > 0 && x >= t->x && x < t->x + t->width && y >= t->y && y < t->y + t->height)
             set_focus(i);
     }
+}
+
+/* ---- program windows -------------------------------------------------- */
+
+struct terminal *desktop_window_open(struct task *owner)
+{
+    if (!active)
+        return 0;
+    struct terminal *t = kzalloc(sizeof *t);
+    if (!t)
+        return 0;
+    t->is_window = 1;
+    t->owner = owner;
+    t->drawn_cursor = -1;
+    uint32_t flags = irq_save();
+    if (count + pending_count >= MAX_TERMINALS) {
+        irq_restore(flags);
+        kfree(t);
+        return 0;
+    }
+    pending[pending_count++] = t; /* the desktop task gives it a tile */
+    irq_restore(flags);
+    return t;
+}
+
+static void adopt_windows(void)
+{
+    uint32_t flags = irq_save();
+    for (int i = 0; i < pending_count; ++i)
+        terms[count++] = pending[i];
+    int added = pending_count;
+    pending_count = 0;
+    irq_restore(flags);
+    if (added) {
+        zoomed = 0;
+        set_focus(count - 1);
+        relayout = 1;
+    }
+}
+
+void desktop_window_closed(struct terminal *t)
+{
+    uint32_t flags = irq_save();
+    t->owner = 0;
+    t->closing = 1;
+    t->shell_ended.done = 1; /* the desktop frees it */
+    irq_restore(flags);
+}
+
+static int inside(int32_t v, int32_t limit)
+{
+    return v >= 0 && v < limit;
+}
+
+/* Bresenham's line, one pixel at a time, clipped to the window. */
+static void window_line(int32_t ox, int32_t oy, int32_t cw, int32_t ch, const struct window_draw *d)
+{
+    int32_t x = d->x, y = d->y, dx = d->w - x, dy = d->h - y;
+    int32_t sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+    dx = dx < 0 ? -dx : dx;
+    dy = dy < 0 ? -dy : dy;
+    int32_t error = dx - dy;
+    for (int steps = 0; steps < 4096; ++steps) {
+        if (inside(x, cw) && inside(y, ch))
+            gfx_put(ox + x, oy + y, d->color);
+        if (x == d->w && y == d->h)
+            break;
+        int32_t e2 = 2 * error;
+        if (e2 > -dy) { error -= dy; x += sx; }
+        if (e2 < dx) { error += dx; y += sy; }
+    }
+}
+
+void desktop_window_draw(struct terminal *t, const struct window_draw *d, uint32_t n)
+{
+    uint32_t flags = irq_save();
+    if (t->width > 0 && !t->repaint && !help_shown) { /* else a redraw event is on its way */
+        int32_t ox = t->x + INSET, oy = t->y + INSET;
+        int32_t cw = t->width - 2 * INSET, ch = t->height - 2 * INSET;
+        int shown = pointer_drawn;
+        int32_t px = pointer_x, py = pointer_y;
+        if (shown)
+            hide_pointer();
+        for (uint32_t i = 0; i < n; ++i, ++d) {
+            if (d->op == DRAW_FILL) {
+                int32_t x0 = d->x < 0 ? 0 : d->x, y0 = d->y < 0 ? 0 : d->y;
+                int32_t x1 = d->x + d->w > cw ? cw : d->x + d->w;
+                int32_t y1 = d->y + d->h > ch ? ch : d->y + d->h;
+                if (x1 > x0 && y1 > y0)
+                    gfx_fill(ox + x0, oy + y0, x1 - x0, y1 - y0, d->color);
+            } else if (d->op == DRAW_LINE) {
+                window_line(ox, oy, cw, ch, d);
+            } else if (d->op == DRAW_TEXT) {
+                for (uint32_t k = 0; k < d->length; ++k) {
+                    int32_t x = d->x + (int32_t)k * 8;
+                    if (x >= 0 && x + 8 <= cw && d->y >= 0 && d->y + 16 <= ch)
+                        gfx_glyph(ox + x, oy + d->y, (uint8_t)d->text[k], d->color, d->background);
+                }
+            }
+        }
+        if (shown)
+            show_pointer(px, py);
+    }
+    irq_restore(flags);
+}
+
+int desktop_window_wait(struct terminal *t, struct window_event *e, uint32_t timeout_ms)
+{
+    uint32_t start = timer_milliseconds();
+    for (;;) {
+        memset(e, 0, sizeof *e);
+        uint32_t flags = irq_save();
+        if (t->redraw && t->width > 0) {
+            e->type = EVENT_REDRAW;
+            e->x = (int16_t)(t->width - 2 * INSET);
+            e->y = (int16_t)(t->height - 2 * INSET);
+            t->redraw = 0;
+        } else if (t->close_asked && !t->close_sent) {
+            e->type = EVENT_CLOSE;
+            t->close_sent = 1;
+        } else if (t->event_tail != t->event_head) {
+            *e = t->events[t->event_tail];
+            t->event_tail = (t->event_tail + 1) % WINDOW_EVENTS;
+        } else if (t->tail != t->head) { /* typed while it had the focus */
+            e->type = EVENT_KEY;
+            e->key = t->keys[t->tail];
+            t->tail = (t->tail + 1) % TERMINAL_KEYS;
+        }
+        irq_restore(flags);
+        if (e->type)
+            return 1;
+        if (timeout_ms != 0xFFFFFFFF && timer_milliseconds() - start >= timeout_ms)
+            return 0;
+        task_sleep(10);
+    }
+}
+
+static void push_event(struct terminal *t, uint16_t type, int32_t x, int32_t y, uint32_t buttons)
+{
+    unsigned last = (t->event_head + WINDOW_EVENTS - 1) % WINDOW_EVENTS;
+    if (type == EVENT_MOUSE_MOVE && t->event_head != t->event_tail &&
+        t->events[last].type == EVENT_MOUSE_MOVE && t->events[last].buttons == buttons) {
+        t->events[last].x = (int16_t)x; /* only the latest position matters */
+        t->events[last].y = (int16_t)y;
+        return;
+    }
+    unsigned next = (t->event_head + 1) % WINDOW_EVENTS;
+    if (next == t->event_tail)
+        return;
+    t->events[t->event_head] = (struct window_event){type, 0, (int16_t)x, (int16_t)y, buttons};
+    t->event_head = next;
+}
+
+/* Every mouse packet (an interrupt): to the window under the pointer, or
+   the one a button was pressed in until it is let go. */
+static int desktop_mouse(void)
+{
+    struct mouse_state m;
+    mouse_get(&m);
+    struct terminal *t = captured;
+    for (int i = 0; !t && i < count; ++i) {
+        struct terminal *w = terms[i];
+        if (w->is_window && w->width > 0 && m.x >= w->x + INSET && m.x < w->x + w->width - INSET &&
+            m.y >= w->y + INSET && m.y < w->y + w->height - INSET)
+            t = w;
+    }
+    if (t && !t->closing) {
+        uint32_t pressed = m.buttons & ~mouse_buttons, released = mouse_buttons & ~m.buttons;
+        uint16_t type = pressed ? EVENT_MOUSE_DOWN : released ? EVENT_MOUSE_UP : EVENT_MOUSE_MOVE;
+        push_event(t, type, m.x - (t->x + INSET), m.y - (t->y + INSET), m.buttons);
+    }
+    captured = m.buttons && t ? t : 0;
+    mouse_buttons = m.buttons;
+    return keyboard_wake();
 }
 
 int desktop_start(void)
@@ -375,6 +649,7 @@ int desktop_start(void)
     console_status(" Yiadom OS");
     memset(bar_shown, 0xFF, sizeof bar_shown);
     mouse_set_bounds(WIDTH, HEIGHT);
+    mouse_on_event(desktop_mouse);
 
     /* The first terminal starts with the boot messages from text mode. */
     struct terminal *t = console_new_terminal(80, 25);
@@ -389,7 +664,7 @@ int desktop_start(void)
             t->cells[r * t->columns + c] = boot_log[r * 80 + c];
     t->row = log_row < t->rows ? log_row : t->rows - 1;
     t->column = 0;
-    kprintf("  [ ok ] Desktop %ux%u; Alt+Enter opens another terminal\n\n", WIDTH, HEIGHT);
+    kprintf("  [ ok ] Desktop %ux%u; Alt+H shows the desktop keys\n\n", WIDTH, HEIGHT);
 
     struct task *me = task_current();
     me->term = t;
@@ -412,9 +687,17 @@ void desktop_run(void)
         if ((m.buttons & MOUSE_LEFT) && !(last_buttons & MOUSE_LEFT))
             click(m.x, m.y);
         last_buttons = m.buttons;
-        for (int i = count - 1; i >= 0; --i)
-            if (terms[i]->closing && terms[i]->shell_ended.done)
+        adopt_windows();
+        for (int i = count - 1; i >= 0; --i) {
+            struct terminal *t = terms[i];
+            uint32_t flags = irq_save();
+            if (t->is_window && t->close_asked && !t->closing && t->owner &&
+                (int32_t)(timer_ticks() - t->close_deadline) > 0)
+                task_finish(t->owner, -9); /* it ignored the close: stop it */
+            irq_restore(flags);
+            if (t->closing && t->shell_ended.done)
                 reap(i);
+        }
         render();
         task_sleep(FRAME_MS);
     }

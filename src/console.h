@@ -9,7 +9,15 @@
    memory; the desktop has several, painted into tiles by desktop.c.
    Every task writes to and reads from the terminal it was started in. */
 typedef void (*console_capture_fn)(char c, void *context);
-enum { MAX_COLUMNS = 128, TERMINAL_KEYS = 128 };
+enum { MAX_COLUMNS = 128, TERMINAL_KEYS = 128, WINDOW_EVENTS = 32 };
+
+/* A program's window is a tile too: the same struct, with no text cells. */
+enum { EVENT_REDRAW = 1, EVENT_KEY, EVENT_MOUSE_DOWN, EVENT_MOUSE_UP, EVENT_MOUSE_MOVE, EVENT_CLOSE };
+struct window_event {
+    uint16_t type, key;  /* key: for EVENT_KEY */
+    int16_t x, y;        /* mouse position in the window; size for EVENT_REDRAW */
+    uint32_t buttons;
+};
 
 struct terminal {
     uint16_t *cells;              /* rows x columns of character | attribute << 8 */
@@ -35,6 +43,12 @@ struct terminal {
     uint16_t *shown;              /* what is on the screen now */
     int drawn_cursor;             /* cell with the cursor drawn, -1 none */
     uint8_t repaint;
+    /* program windows */
+    uint8_t is_window, redraw, close_asked, close_sent;
+    uint32_t close_deadline;      /* timer tick: stop the program if it is still open */
+    struct task *owner;
+    struct window_event events[WINDOW_EVENTS];
+    volatile unsigned event_head, event_tail;
 };
 
 /* The text-mode terminal (VGA memory, row 0 the status bar); it is the
