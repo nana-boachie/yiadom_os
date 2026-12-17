@@ -53,8 +53,20 @@ try {
     Set-Content -Path build/programs.S -Value $asm -Encoding ascii
 
     # ---- kernel --------------------------------------------------------------
+    # The kernel is moving from C to Rust a module at a time: src/rust is one
+    # crate, built into a static library and linked in with the C files. It
+    # exports the functions the C headers declare, so C calls it unchanged.
+    if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'rustc is needed for the kernel (src/rust).' }
+    $rustMode = if ($Debug) { @('-C', 'opt-level=0', '-g') } else {
+        @('-C', 'opt-level=z', '-C', 'lto=fat', '-C', 'codegen-units=1', '-C', 'debuginfo=0') }
+    & rustc --edition 2021 --target i586-unknown-linux-gnu --crate-type staticlib --crate-name yiadom_kernel `
+        -C panic=abort -C relocation-model=static -C overflow-checks=off @rustMode `
+        src/rust/lib.rs -o build/libyiadom_kernel.a
+    if ($LASTEXITCODE -ne 0) { throw 'The Rust part of the kernel failed to compile.' }
+
     $sources = @(Get-ChildItem src -File | Where-Object { $_.Extension -in '.S', '.c' } | ForEach-Object { "src/$($_.Name)" })
     $sources += 'build/programs.S'
+    $sources += 'build/libyiadom_kernel.a'
     $common = @('-target', 'x86-freestanding-none', '-mcpu=i686', '-std=c11', '-ffreestanding',
         '-fno-sanitize=all', '-fno-stack-protector', '-fno-pic', '-mno-sse', '-mno-mmx', '-msoft-float',
         '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',

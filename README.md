@@ -329,6 +329,26 @@ Memory layout: the kernel's 1:1 map of RAM below 1 GiB and its heap at
 Programs get 1-3 GiB: code from `0x40000000`, memory from `sbrk` after it,
 and a 32 KiB stack ending at `0xC0000000`.
 
+### Rust in the kernel
+
+The kernel is moving from C to Rust one module at a time. `src/rust` is one
+crate (`#![no_std]`) that `build.ps1` compiles into a static library and
+links in with the C files. Each module exports exactly the functions its C
+header declares (`#[no_mangle] extern "C"`), so the C code calling it
+doesn't change, and every step can be booted and tested on its own.
+
+| Rust module | Was | Does |
+| --- | --- | --- |
+| `rust/calc.rs` | `calc.c` | The `calc` expression parser |
+| `rust/pipe.rs` | `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
+| `rust/c.rs` | | The C functions Rust calls (heap, tasks, panic) and `NoInterrupts` |
+
+Code that sleeps while other tasks change the same data (like a pipe) works
+through raw pointers instead of `&mut`, which would let the compiler assume
+nothing else changes it. A Rust panic shows the usual panic screen; it
+doesn't format a message, since `core::fmt` alone would add ~15 KB. The two
+modules cost about 0.2 KiB more than the C they replaced.
+
 ### Source map
 
 | File | Purpose |
@@ -344,12 +364,12 @@ and a 32 KiB stack ending at `0xC0000000`.
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
 | `fs.c` | Filesystem tree, saving and loading it as one block |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
-| `rtc.c`, `cpu.c`, `calc.c` | Real-time clock, CPUID, expression parser |
+| `rtc.c`, `cpu.c` | Real-time clock, CPUID |
+| `rust/` | The parts of the kernel already moved to Rust (see below) |
 | `shell.c` | Line editor, completion, parsing, `<` `>` and `\|` |
 | `commands.c` | Every shell command |
 | `vi.c` | The vi editor |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
-| `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
 | `user/*.rs` | The programs in `/bin` |
 | `kernel.c` | Boot sequence |
