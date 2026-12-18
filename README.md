@@ -221,6 +221,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `host name...` | Looks names up through DNS |
 | `ping host [count]` | Echo requests, with the round trip of each |
 | `fetch http://host[:port]/path [file]` | Downloads a page over HTTP (follows redirects) to the screen, a pipe or a file |
+| `ai [learn ...\| say ...\| forget]` | The tiny AI: what it knows; learn from files, piped text or `http://` pages; write text in that style; start over |
 
 #### Windows
 
@@ -326,6 +327,10 @@ eax, -1 on error):
 | 36 | tcp_send | connection, data, length; waits until it is all queued |
 | 37 | tcp_receive | connection, buffer, capacity; waits for data, 0 once the other side has closed |
 | 38 | tcp_close | connection (also done when the program ends) |
+| 39 | ai_learn | text, length: teaches the tiny AI |
+| 40 | ai_say | buffer holding a start (may be empty), capacity: writes a continuation after it; the total length |
+| 41 | ai_stats | buffer for characters learned, commands learned, slots used, slots |
+| 42 | ai_forget | clears what it learned |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -360,6 +365,27 @@ QEMU's user network can't pass pings to the internet from Windows, and it
 never says "refused" for a closed port on the PC (`fetch` gives up after
 about 15 s); `ping 10.0.2.2` works.
 
+### The tiny AI
+
+Yiadom has a small AI built in that learns as you use it, online or
+offline. It is a character model, not a big neural network (those need
+gigabytes; this needs 64 KiB): for the last 1, 2, 3, 5 and 8 characters it
+has seen, it counts which character came next, and predicts from the
+longest of those it recognises. When its table is full, the least-used
+entries give way, so it keeps what it sees often.
+
+- **Commands:** it learns every command you type. As you type, it shows
+  its guess for the rest of the line in grey (on an empty line, a guess at
+  your next command); Right arrow takes it. It only shows a guess it has
+  seen at least twice.
+- **Text:** `ai learn notes.txt`, `cat notes.txt | ai learn`, or, when
+  online, `ai learn http://...` (it strips the HTML), then
+  `ai say Once upon a` writes on in the same style. Offline it writes
+  from what it already knows.
+- What it learns is saved in `/etc/ai.model` (after 10 changes or 30 s,
+  and on `sync` and `shutdown`), so it keeps learning across boots.
+  `ai forget` starts it over.
+
 ### Rust in the kernel
 
 The kernel is moving from C to Rust one module at a time. `src/rust` is one
@@ -375,6 +401,7 @@ doesn't change, and every step can be booted and tested on its own.
 | `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
 | `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
 | `rust/tcp.rs` | (new) | TCP connections (the client side) |
+| `rust/ai.rs` | (new) | The tiny AI: a learning character model, saved to `/etc/ai.model` |
 | `rust/c.rs` | | The C functions Rust calls (heap, tasks, panic) and `NoInterrupts` |
 
 Code that sleeps while other tasks change the same data (like a pipe) works
@@ -508,13 +535,13 @@ programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
 date and folder calls for programs, a PS/2 mouse, and a tiling desktop of
 terminals in graphics mode, windows that Rust programs draw in, and
-networking (DHCP, DNS, ping, TCP and an HTTP client) written in Rust.
+networking (DHCP, DNS, ping, TCP and an HTTP client) and a tiny learning AI,
+both written in Rust.
 
 Next:
 
-1. A tiny AI that learns, working offline and online.
-2. More window programs: a file browser and a text viewer.
-3. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. More window programs: a file browser and a text viewer.
+2. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick). Real graphics cards have no Bochs adapter, so the desktop
    would need GRUB to set the screen mode and a font of its own; until then
    real hardware gets text mode.

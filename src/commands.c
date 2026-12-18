@@ -1,4 +1,5 @@
 #include "commands.h"
+#include "ai.h"
 #include "calc.h"
 #include "console.h"
 #include "cpu.h"
@@ -524,6 +525,7 @@ static void cmd_crash(int argc, char **argv)
 
 static void save_before_power_off(void)
 {
+    ai_save(1);
     if (store_available() && !store_sync())
         fail("disk", 0, "could not save files before stopping");
 }
@@ -535,6 +537,7 @@ static void cmd_sync(int argc, char **argv)
         fail("sync", 0, "no disk attached; files are kept in memory only");
         return;
     }
+    ai_save(1);
     if (store_sync())
         kprintf("All files saved to disk.\n");
     else

@@ -97,6 +97,9 @@ void console_capture_get(console_capture_fn *function, void **context);
    at `cursor`. Screen only: no serial mirror, no wrapping, no scrolling.
    The shell's line editor redraws its input with this. */
 void console_draw(unsigned start, const char *text, unsigned cursor);
+/* Draws text on the cursor's row from column start in one colour, leaving
+   the cursor where it is. */
+void console_draw_color(unsigned start, const char *text, uint8_t attribute);
 
 /* Counts characters written through the normal output path, so the line
    editor can notice when another task printed over its input line. */

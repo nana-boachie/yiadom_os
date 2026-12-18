@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "commands.h"
+#include "ai.h"
 #include "console.h"
 #include "fs.h"
 #include "heap.h"
@@ -107,18 +108,50 @@ static void print_prompt(void)
 struct editor {
     char *line;
     unsigned length, cursor, max, base;
+    unsigned drawn;       /* cells drawn after base, hint included */
+    unsigned hint_length; /* the AI's guess, shown in grey after the line */
+    char hint[LINE_MAX];
 };
+
+enum { HINT_COLOR = 0x08 };
 
 static void redraw(struct editor *e, unsigned old_length)
 {
+    (void)old_length;
     char text[MAX_COLUMNS + 1];
     unsigned n = 0;
     for (unsigned i = 0; i < e->length && n < screen_width(); ++i)
         text[n++] = e->line[i];
-    for (unsigned i = e->length; i < old_length && n < screen_width(); ++i)
-        text[n++] = ' ';
     text[n] = 0;
     console_draw(e->base, text, e->base + e->cursor);
+
+    unsigned hint = 0;
+    if (e->cursor == e->length && e->max > e->length)
+        hint = ai_suggest(e->line, e->length, e->hint, e->max - e->length + 1);
+    e->hint[hint] = 0;
+    e->hint_length = hint;
+    console_draw_color(e->base + e->length, e->hint, HINT_COLOR);
+
+    unsigned end = e->length + hint;
+    n = 0;
+    for (unsigned i = end; i < e->drawn && n < MAX_COLUMNS; ++i)
+        text[n++] = ' ';
+    text[n] = 0;
+    console_draw_color(e->base + end, text, console_get_color());
+    e->drawn = end;
+}
+
+/* Takes the grey guess off the screen, as the line is finished. */
+static void clear_hint(struct editor *e)
+{
+    char spaces[MAX_COLUMNS + 1];
+    unsigned n = 0;
+    for (unsigned i = e->length; i < e->drawn && n < MAX_COLUMNS; ++i)
+        spaces[n++] = ' ';
+    spaces[n] = 0;
+    console_draw_color(e->base + e->length, spaces, console_get_color());
+    e->drawn = e->length;
+    e->hint_length = 0;
 }
 
 static void replace_line(struct editor *e, const char *text)
@@ -154,6 +187,7 @@ static void delete_at(struct editor *e, unsigned at)
 static void reprint(struct editor *e)
 {
     print_prompt();
+    e->drawn = 0;
     e->base = console_column();
     e->max = screen_width() - 1 - e->base;
     if (e->max > LINE_MAX - 1)
@@ -271,6 +305,7 @@ static void read_line(char *line)
     struct editor e;
     e.line = line;
     e.length = e.cursor = 0;
+    e.drawn = e.hint_length = 0;
     line[0] = 0;
     reprint(&e);
 
@@ -303,6 +338,7 @@ static void read_line(char *line)
             reprint(&e);
         }
         if (key == '\n') {
+            clear_hint(&e);
             console_set_column(e.base + e.length);
                     for (unsigned i = 0; i < e.length; ++i)
                 serial_putc(line[i]);
@@ -325,9 +361,14 @@ static void read_line(char *line)
             if (e.cursor)
                 console_set_column(e.base + --e.cursor);
             break;
-        case KEY_RIGHT:
+        case KEY_RIGHT: /* at the end: take the AI's guess */
             if (e.cursor < e.length)
                 console_set_column(e.base + ++e.cursor);
+            else if (e.hint_length) {
+                char taken[LINE_MAX];
+                strlcopy(taken, e.hint, sizeof taken);
+                insert_text(&e, taken, (unsigned)strlen(taken));
+            }
             break;
         case KEY_HOME:
         case 1: /* Ctrl+A */
@@ -367,6 +408,7 @@ static void read_line(char *line)
                     reprint(&e);
                     break;
         case 3: /* Ctrl+C: abandon the line */
+            clear_hint(&e);
             console_set_column(e.base + e.length);
                     for (unsigned i = 0; i < e.length; ++i)
                 serial_putc(line[i]);
@@ -982,6 +1024,7 @@ void shell_run(int first)
         read_line(line);
         if (line[0] && !term->closing) {
             history_add(line);
+            ai_learn_command(line);
             last_status = run_line(line);
         }
     }

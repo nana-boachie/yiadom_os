@@ -9,6 +9,7 @@
 #include "multiboot.h"
 #include "mouse.h"
 #include "net.h"
+#include "ai.h"
 #include "desktop.h"
 #include "commands.h"
 #include "paging.h"
@@ -129,6 +130,13 @@ __attribute__((noreturn)) void kernel_main(uint32_t boot_magic,
     uint8_t mac[6];
     if (net_start(mac))
         ok_mac(mac);
+    ai_load();
+    struct ai_stats s;
+    ai_stats(&s);
+    if (s.commands || s.text_chars)
+        kprintf("  [ ok ] Tiny AI: has learned %u commands and %u characters of text\n", s.commands, s.text_chars);
+    else
+        ok("Tiny AI: ready to learn (type 'ai' to see what it knows)");
     if (loader[0])
         kprintf("  Booted by %s.\n", loader);
     commands_start_background();

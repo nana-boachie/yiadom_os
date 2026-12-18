@@ -1,4 +1,5 @@
 #include "store.h"
+#include "ai.h"
 #include "ata.h"
 #include "fs.h"
 #include "heap.h"
@@ -223,6 +224,7 @@ static void autosave_task(void)
     int reported = 0;
     for (;;) {
         task_sleep(AUTOSAVE_MS);
+        ai_save(0);
         if (fs_change_count() == saved_changes)
             continue;
         if (store_sync()) {

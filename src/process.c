@@ -12,6 +12,7 @@
 #include "pipe.h"
 #include "mouse.h"
 #include "net.h"
+#include "ai.h"
 #include "pmm.h"
 #include "rtc.h"
 #include "task.h"
@@ -33,7 +34,7 @@ enum {
     SYS_READ_DIR, SYS_MAKE_DIR, SYS_REMOVE, SYS_RENAME, SYS_COLOR, SYS_DATE, SYS_CHANGE_DIR,
     SYS_CURRENT_DIR, SYS_MOUSE, SYS_WINDOW_OPEN, SYS_WINDOW_DRAW, SYS_WINDOW_EVENT,
     SYS_WINDOW_CLOSE, SYS_NET_INFO, SYS_RESOLVE, SYS_PING, SYS_TCP_CONNECT, SYS_TCP_SEND,
-    SYS_TCP_RECEIVE, SYS_TCP_CLOSE,
+    SYS_TCP_RECEIVE, SYS_TCP_CLOSE, SYS_AI_LEARN, SYS_AI_SAY, SYS_AI_STATS, SYS_AI_FORGET,
 };
 
 /* An open file or folder. Folders are read one entry at a time. */
@@ -1265,6 +1266,26 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
     case SYS_TCP_RECEIVE: /* connection a, buffer b, capacity c */
         if (user_range(b, c))
             result = tcp_receive(me->pid, a, (void *)b, c);
+        break;
+    case SYS_AI_LEARN: /* text a, length b */
+        if (user_range(a, b)) {
+            ai_learn_text((const char *)a, b);
+            result = 0;
+        }
+        break;
+    case SYS_AI_SAY: /* buffer a holding the start, capacity b */
+        if (b >= 2 && b <= 4096 && user_range(a, b))
+            result = (int32_t)ai_say((char *)a, b);
+        break;
+    case SYS_AI_STATS: /* into c */
+        if (user_range(c, sizeof(struct ai_stats))) {
+            ai_stats((struct ai_stats *)c);
+            result = 0;
+        }
+        break;
+    case SYS_AI_FORGET:
+        ai_forget();
+        result = 0;
         break;
     case SYS_TCP_CLOSE:
         tcp_close(me->pid, a);

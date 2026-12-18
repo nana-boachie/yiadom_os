@@ -52,6 +52,10 @@ const TCP_CONNECT: u32 = 35;
 const TCP_SEND: u32 = 36;
 const TCP_RECEIVE: u32 = 37;
 const TCP_CLOSE: u32 = 38;
+const AI_LEARN: u32 = 39;
+const AI_SAY: u32 = 40;
+const AI_STATS: u32 = 41;
+const AI_FORGET: u32 = 42;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -816,4 +820,36 @@ impl Drop for Tcp {
     fn drop(&mut self) {
         syscall(TCP_CLOSE, self.0, 0, 0);
     }
+}
+
+// ---- the tiny AI ------------------------------------------------------------------
+
+#[repr(C)]
+pub struct AiStats {
+    pub text_chars: u32,
+    pub commands: u32,
+    pub used: u32,  // table slots in use
+    pub slots: u32, // of this many
+}
+
+/// Teaches the AI some text (pieces of one text can come in several calls).
+pub fn ai_learn(text: &[u8]) {
+    syscall(AI_LEARN, text.as_ptr() as u32, text.len() as u32, 0);
+}
+
+/// Continues the NUL-terminated start in `buffer` (it may be empty); the
+/// length of start and continuation together.
+pub fn ai_say(buffer: &mut [u8]) -> usize {
+    let n = syscall(AI_SAY, buffer.as_mut_ptr() as u32, buffer.len() as u32, 0);
+    if n < 0 { 0 } else { n as usize }
+}
+
+pub fn ai_stats() -> AiStats {
+    let mut s = AiStats { text_chars: 0, commands: 0, used: 0, slots: 0 };
+    syscall(AI_STATS, 0, 0, &mut s as *mut AiStats as u32);
+    s
+}
+
+pub fn ai_forget() {
+    syscall(AI_FORGET, 0, 0, 0);
 }

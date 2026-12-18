@@ -313,6 +313,15 @@ void console_draw(unsigned start, const char *text, unsigned cursor)
     irq_restore(flags);
 }
 
+void console_draw_color(unsigned start, const char *text, uint8_t attribute)
+{
+    struct terminal *t = console_terminal();
+    uint32_t flags = irq_save();
+    for (unsigned at = start; *text && at < t->columns; ++at)
+        t->cells[t->row * t->columns + at] = cell(*text++, attribute);
+    irq_restore(flags);
+}
+
 uint32_t console_output_count(void)
 {
     return console_terminal()->output_count;
