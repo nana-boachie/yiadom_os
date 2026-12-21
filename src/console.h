@@ -38,6 +38,7 @@ struct terminal {
     struct task *shell_task;
     void *shell;                  /* shell.c's state for this terminal */
     struct task_wait shell_ended;
+    char *start_command;          /* run by a new shell before its first prompt */
     /* desktop.c */
     int32_t x, y, width, height;  /* the tile, in pixels */
     uint16_t *shown;              /* what is on the screen now */

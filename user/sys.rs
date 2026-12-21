@@ -57,6 +57,7 @@ const AI_SAY: u32 = 40;
 const AI_STATS: u32 = 41;
 const AI_FORGET: u32 = 42;
 const SCREEN: u32 = 43;
+const TERMINAL: u32 = 44;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -300,6 +301,19 @@ pub fn append_file(path: &str, data: &[u8]) -> bool {
 pub fn spawn(command: &str) -> Option<u32> {
     let pid = syscall(SPAWN, command.as_ptr() as u32, command.len() as u32, 0);
     if pid < 0 { None } else { Some(pid as u32) }
+}
+
+/// Starts a program that runs on its own: nobody waits for it, it keeps
+/// running after this one ends, and Ctrl+C here does not stop it.
+pub fn spawn_detached(command: &str) -> Option<u32> {
+    let pid = syscall(SPAWN, command.as_ptr() as u32, command.len() as u32, 1);
+    if pid < 0 { None } else { Some(pid as u32) }
+}
+
+/// Opens a new terminal on the desktop whose shell runs `command` (false:
+/// no desktop, or no room for another terminal).
+pub fn open_terminal(command: &str) -> bool {
+    syscall(TERMINAL, command.as_ptr() as u32, command.len() as u32, 0) == 0
 }
 
 /// Waits for a program this one started and returns its exit code

@@ -1017,6 +1017,14 @@ void shell_run(int first)
         char *startup[] = {"sh", "/etc/startup"};
         shell_cmd_sh(2, startup);
     }
+    if (term->start_command) { /* a program asked for this terminal to run something */
+        char *command = term->start_command;
+        term->start_command = 0;
+        kprintf("%s\n", command);
+        history_add(command);
+        last_status = run_line(command);
+        kfree(command);
+    }
 
     char line[LINE_MAX];
     while (!term->closing) {

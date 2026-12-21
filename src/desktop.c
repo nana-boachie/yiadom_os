@@ -44,6 +44,7 @@ static int pending_count;
 static uint32_t mouse_buttons;
 static volatile uint8_t hotkeys[16];
 static volatile unsigned hot_head, hot_tail;
+static char *requested; /* a command for a new terminal, from a program */
 
 int desktop_active(void)
 {
@@ -385,6 +386,7 @@ static void reap(int i)
     if (captured == t)
         captured = 0;
     irq_restore(flags);
+    kfree(t->start_command);
     console_free_terminal(t);
     zoomed = 0;
     relayout = 1;
@@ -463,6 +465,23 @@ static void click(int32_t x, int32_t y)
 }
 
 /* ---- program windows -------------------------------------------------- */
+
+int desktop_request_terminal(const char *command)
+{
+    if (!active || count == MAX_TERMINALS)
+        return -1;
+    size_t n = strlen(command);
+    char *copy = kmalloc(n + 1);
+    if (!copy)
+        return -1;
+    memcpy(copy, command, n + 1);
+    uint32_t flags = irq_save();
+    char *old = requested;
+    requested = copy;
+    irq_restore(flags);
+    kfree(old);
+    return 0;
+}
 
 struct terminal *desktop_window_open(struct task *owner)
 {
@@ -689,6 +708,19 @@ void desktop_run(void)
             click(m.x, m.y);
         last_buttons = m.buttons;
         adopt_windows();
+        uint32_t flags = irq_save();
+        char *command = requested;
+        requested = 0;
+        irq_restore(flags);
+        if (command) {
+            if (help_shown)
+                toggle_help();
+            struct terminal *t = open_terminal(0);
+            if (t && !t->closing)
+                t->start_command = command;
+            else
+                kfree(command);
+        }
         for (int i = count - 1; i >= 0; --i) {
             struct terminal *t = terms[i];
             uint32_t flags = irq_save();

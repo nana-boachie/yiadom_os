@@ -29,6 +29,7 @@ struct window_draw {
 struct window_event;
 struct task;
 struct terminal *desktop_window_open(struct task *owner); /* 0: no desktop, or no room */
+int desktop_request_terminal(const char *command); /* a new terminal that runs `command` */
 void desktop_window_draw(struct terminal *w, const struct window_draw *draw, uint32_t count);
 /* The next event, waiting up to timeout_ms (0xFFFFFFFF: forever); 0 if none came. */
 int desktop_window_wait(struct terminal *w, struct window_event *event, uint32_t timeout_ms);

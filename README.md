@@ -49,8 +49,8 @@ stop.
 Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
 it to start over with a fresh disk.
 
-The default build is optimised for size: the kernel file is about 226 KiB,
-of which 146 KiB are the programs it carries for `/bin` (vi alone is 55 KiB). `.\build.ps1 -Debug` builds without
+The default build is optimised for size: the kernel file is about 250 KiB,
+of which 169 KiB are the programs it carries for `/bin` (vi alone is 55 KiB). `.\build.ps1 -Debug` builds without
 optimisation and keeps symbols, which is easier to step through in a debugger.
 
 ## What it does now
@@ -159,6 +159,19 @@ clock, uptime, task count, free memory and a button per terminal.
     `:reg`, `:marks`.
   Ctrl+C does not stop it; Alt+Q on its window saves first (to
   `/home/unsaved.txt` for a new file).
+- **File browser**: `files [folder]` opens a window listing one folder,
+  folders first, with each item's size and kind. Arrows, Page Up/Down and
+  clicks move; Enter or a double-click opens: folders open in place, text
+  files in vi, `.pnt` pictures in paint, and programs and `.sh` scripts in
+  a new terminal. Space shows a preview (beside the list in a wide tile,
+  below it in a narrow one). Typing filters the folder by name; Backspace
+  and Esc edit or clear the search, and go up a folder when it is empty.
+  Ctrl+N makes a file, Ctrl+D a folder, Ctrl+R renames, Delete deletes
+  (it asks, and asks again before emptying a folder), Ctrl+C / Ctrl+X /
+  Ctrl+V copy, cut and paste (folders with everything in them; a copy of
+  `a.txt` in the same folder becomes `a-copy.txt`), Ctrl+S sorts by name
+  or size, Ctrl+L reloads. A right-click opens a menu with the same
+  actions. It notices changes made elsewhere within 2 seconds.
 
 | Group | Commands |
 | --- | --- |
@@ -225,6 +238,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `cp`, `mv`, `rm [-r]`, `mkdir [-p]`, `touch`, `write file text` | Changing files and folders |
 | `echo text...` | Prints its arguments |
 | `vi [file]` | The text editor (above), in a window or its terminal |
+| `files [folder]` | A file browser window (below) |
 | `cal [month year]` | A calendar from the real-time clock, today highlighted |
 | `find [folder] [text]` | Every path below a folder whose name contains `text` |
 | `clicks [n]` | Waits for mouse clicks and says where they were |
@@ -315,7 +329,7 @@ eax, -1 on error):
 | 7 | sbrk | bytes; returns the old end of the program's memory |
 | 8 | read_file | path, buffer, capacity; returns the file size |
 | 9, 10 | write_file, append_file | path, buffer, length |
-| 11 | spawn | command line, length; returns the new process id |
+| 11 | spawn | command line, length, detached; returns the new process id. A detached program runs on its own: nobody waits for it, Ctrl+C in the terminal doesn't stop it, and its slot frees itself when it ends |
 | 12 | wait | process id of a child; returns its exit code |
 | 13 | open | path, flags (1 read, 2 write, 4 create, 8 truncate, 16 append); returns a handle |
 | 14 | close | handle |
@@ -346,6 +360,7 @@ eax, -1 on error):
 | 41 | ai_stats | buffer for characters learned, commands learned, slots used, slots |
 | 42 | ai_forget | clears what it learned |
 | 43 | screen | for full-screen programs in a terminal; low byte of the first value: 0 size (columns << 16 \| rows), 1 put cells (count in the upper bits; row << 16 \| column; cells), 2 cursor (row, column), 3 clear, 4 raw keys on/off (Ctrl+C then arrives as key 3) |
+| 44 | terminal | command line, length: opens a new desktop terminal whose shell runs it; -1 with no desktop or no room |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -554,8 +569,7 @@ both written in Rust.
 
 Next:
 
-1. More window programs: a file browser and a text viewer.
-2. Boot on real hardware from a USB stick (the same GRUB image, written to
+1. Boot on real hardware from a USB stick (the same GRUB image, written to
    the stick). Real graphics cards have no Bochs adapter, so the desktop
    would need GRUB to set the screen mode and a font of its own; until then
    real hardware gets text mode.

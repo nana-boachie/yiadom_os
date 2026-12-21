@@ -36,6 +36,7 @@ enum {
     SYS_WINDOW_CLOSE, SYS_NET_INFO, SYS_RESOLVE, SYS_PING, SYS_TCP_CONNECT, SYS_TCP_SEND,
     SYS_TCP_RECEIVE, SYS_TCP_CLOSE, SYS_AI_LEARN, SYS_AI_SAY, SYS_AI_STATS, SYS_AI_FORGET,
     SYS_SCREEN,
+    SYS_TERMINAL,
 };
 /* SYS_SCREEN operations, in the low byte of a. */
 enum { SCREEN_SIZE, SCREEN_PUT, SCREEN_CURSOR, SCREEN_CLEAR, SCREEN_RAW_KEYS };
@@ -796,7 +797,7 @@ static struct fs_node *folder(const struct process *p)
     return dir && dir->is_dir ? dir : fs_root();
 }
 
-static int32_t spawn(struct process *me, uint32_t text, uint32_t length)
+static int32_t spawn(struct process *me, uint32_t text, uint32_t length, int detached)
 {
     char line[256];
     char *argv[MAX_ARGS];
@@ -821,6 +822,13 @@ static int32_t spawn(struct process *me, uint32_t text, uint32_t length)
     struct process *child = start(me->cwd, file, argc, argv, me->pid, task_current(), &error);
     if (!child)
         return -1;
+    if (detached) { /* on its own: nobody waits for it, and its slot frees itself */
+        child->parent = 0;
+        child->task->waiter = 0;
+        child->group = process_group_new();
+        task_unblock(child->task);
+        return (int32_t)child->pid;
+    }
     child->group = me->group;
     child->in = me->in; /* it shares this program's pipes */
     child->pipe_out = me->pipe_out;
@@ -1160,7 +1168,7 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         result = save_file(me, a, b, c, frame->eax == SYS_APPEND_FILE);
         break;
     case SYS_SPAWN:
-        result = spawn(me, a, b);
+        result = spawn(me, a, b, c != 0);
         break;
     case SYS_WAIT:
         result = wait_child(me, a);
@@ -1339,6 +1347,15 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         }
         memcpy((void *)c, &m, sizeof m);
         result = 0;
+        break;
+    }
+    case SYS_TERMINAL: { /* a new desktop terminal that runs a command line */
+        char line[256];
+        if (b == 0 || b >= sizeof line || !user_range(a, b))
+            break;
+        memcpy(line, (const void *)a, b);
+        line[b] = 0;
+        result = desktop_request_terminal(line);
         break;
     }
     case SYS_COLOR: /* only when writing to the screen */
