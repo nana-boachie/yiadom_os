@@ -59,6 +59,7 @@ try {
     if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'rustc is needed for the kernel (src/rust).' }
     $rustMode = if ($Debug) { @('-C', 'opt-level=0', '-g') } else {
         @('-C', 'opt-level=z', '-C', 'lto=fat', '-C', 'codegen-units=1', '-C', 'debuginfo=0') }
+    $env:YIADOM_BUILT = (Get-Date).ToString('MMM d yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     & rustc --edition 2021 --target i586-unknown-linux-gnu --crate-type staticlib --crate-name yiadom_kernel `
         -C panic=abort -C relocation-model=static -C overflow-checks=off @rustMode `
         src/rust/lib.rs -o build/libyiadom_kernel.a

@@ -28,13 +28,13 @@ const OPEN: i32 = 10;
 /// `struct fs_node`, field for field.
 #[repr(C)]
 pub struct Node {
-    name: [u8; NAME_MAX], // NUL-terminated
-    is_dir: i32,
+    pub name: [u8; NAME_MAX], // NUL-terminated
+    pub is_dir: i32,
     parent: *mut Node,
-    children: *mut Node, // folders: first child, sorted by name
-    next: *mut Node,     // next sibling
-    data: *mut u8,       // files: contents (not NUL-terminated)
-    size: u32,
+    pub children: *mut Node, // folders: first child, sorted by name
+    pub next: *mut Node,     // next sibling
+    pub data: *mut u8,       // files: contents (not NUL-terminated)
+    pub size: u32,
     capacity: u32,
     opens: u16, // open handles in programs: can't be removed
     keeps: u16, // shells with it as their folder

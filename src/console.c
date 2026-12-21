@@ -136,6 +136,32 @@ void console_focus(struct terminal *t)
         last_text = t;
 }
 
+void *console_shell(void)
+{
+    return console_terminal()->shell;
+}
+
+void console_set_shell(void *state)
+{
+    struct terminal *t = console_terminal();
+    t->shell = state;
+    if (state)
+        t->shell_task = task_current();
+}
+
+char *console_take_start_command(void)
+{
+    struct terminal *t = console_terminal();
+    char *command = t->start_command;
+    t->start_command = 0;
+    return command;
+}
+
+void console_close_own(void)
+{
+    console_terminal()->closing = 1;
+}
+
 int console_closing(void)
 {
     struct terminal *t = console_terminal();

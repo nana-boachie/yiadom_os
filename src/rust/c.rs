@@ -64,3 +64,173 @@ impl Drop for NoInterrupts {
         }
     }
 }
+
+// ---- for the shell and its commands (shell.rs, commands.rs) -----------------
+
+/// A C `struct pipe` is Rust's own pipe::Pipe.
+pub use crate::pipe::Pipe;
+pub use crate::fs::Node;
+
+/// The first fields of a C `struct task`, all `ps` reads.
+#[repr(C)]
+pub struct TaskHead {
+    pub id: u32,
+    pub name: [u8; 16],
+    pub state: u32,
+    pub saved_esp: u32,
+    pub stack: *mut c_void,
+    pub wake_tick: u32,
+    pub cpu_ticks: u32,
+}
+
+#[repr(C)]
+pub struct RtcTime {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub weekday: u32,
+}
+
+#[repr(C)]
+pub struct CpuInfo {
+    pub vendor: [u8; 13],
+    pub brand: [u8; 49],
+    pub family: u32,
+    pub model: u32,
+    pub stepping: u32,
+    pub features_edx: u32,
+    pub features_ecx: u32,
+    pub has_cpuid: i32,
+}
+
+#[repr(C)]
+pub struct HeapStats {
+    pub mapped_bytes: u32,
+    pub used_bytes: u32,
+    pub free_bytes: u32,
+    pub blocks: u32,
+}
+
+#[repr(C)]
+pub struct StoreInfo {
+    pub disk_bytes: u32,
+    pub slot_bytes: u32,
+    pub saved_bytes: u32,
+    pub generation: u32,
+    pub saved_ms_ago: u32,
+    pub pending: i32,
+}
+
+#[repr(C)]
+pub struct MouseState {
+    pub x: i32,
+    pub y: i32,
+    pub buttons: u32,
+    pub events: u32,
+}
+
+pub type CaptureFn = Option<unsafe extern "C" fn(c: c_char, context: *mut c_void)>;
+
+#[allow(improper_ctypes)] // Pipe is Rust's own, and C only passes it back
+extern "C" {
+    pub fn kprintf(format: *const c_char, ...);
+    pub fn ksnprintf(out: *mut c_char, size: usize, format: *const c_char, ...) -> i32;
+    pub fn serial_putc(c: c_char);
+
+    pub fn console_shell() -> *mut c_void;
+    pub fn console_set_shell(state: *mut c_void);
+    pub fn console_take_start_command() -> *mut c_char;
+    pub fn console_close_own();
+    pub fn console_closing() -> i32;
+    pub fn console_size(columns: *mut u32, rows: *mut u32);
+    pub fn console_get_color() -> u8;
+    pub fn console_set_color(color: u8);
+    pub fn console_write(text: *const c_char);
+    pub fn console_putc(c: c_char);
+    pub fn console_clear();
+    pub fn console_column() -> u32;
+    pub fn console_set_column(column: u32);
+    pub fn console_draw(start: u32, text: *const c_char, cursor: u32);
+    pub fn console_draw_color(start: u32, text: *const c_char, attribute: u8);
+    pub fn console_output_count() -> u32;
+    pub fn console_capture(function: CaptureFn, context: *mut c_void);
+    pub fn console_capture_get(function: *mut CaptureFn, context: *mut *mut c_void);
+    pub fn console_status(text: *const c_char);
+    pub fn console_put(row: u32, column: u32, text: *const c_char, attribute: u8);
+    pub fn console_place_cursor(row: u32, column: u32);
+    pub fn console_cell_at(x: i32, y: i32, row: *mut u32, column: *mut u32) -> i32;
+
+    pub fn keyboard_getkey_or(stop: extern "C" fn() -> i32) -> i32;
+    pub fn desktop_active() -> i32;
+
+    pub fn process_has_news() -> i32;
+    pub fn process_report();
+    pub fn process_group_new() -> u32;
+    pub fn process_add(group: u32, cwd: *mut Node, argc: i32, argv: *mut *mut c_char, input: *mut Pipe,
+                       output: *mut Pipe, redirect: *const c_char, append: i32) -> i32;
+    pub fn process_group_cancel(group: u32);
+    pub fn process_group_start(group: u32, background: i32) -> i32;
+    pub fn process_group_wait(group: u32) -> i32;
+    pub fn process_group_interrupted(group: u32) -> i32;
+    pub fn process_capture_from(group: u32) -> u32;
+    pub fn process_next_group() -> u32;
+    pub fn process_find(cwd: *mut Node, name: *const c_char) -> *mut Node;
+    pub fn process_program_help(name: *const c_char) -> *const c_char;
+    pub fn process_list_jobs();
+    pub fn process_foreground_job(job: u32) -> i32;
+    pub fn process_kill_job(job: u32) -> i32;
+
+    pub fn task_count() -> u32;
+    pub fn task_kill(id: u32) -> i32;
+    pub fn task_for_each(visit: extern "C" fn(task: *const TaskHead, context: *mut c_void), context: *mut c_void);
+    pub fn task_state_name(state: u32) -> *const c_char;
+    pub fn timer_ticks() -> u32;
+    pub fn rtc_read(time: *mut RtcTime);
+    pub fn rtc_weekday_name(weekday: u32) -> *const c_char;
+    pub fn cpu_identify(info: *mut CpuInfo);
+    pub fn cpu_feature_list(info: *const CpuInfo, out: *mut c_char, size: u32);
+    pub fn heap_get_stats(stats: *mut HeapStats);
+    pub fn pmm_total_bytes() -> u32;
+    pub fn pmm_free_bytes() -> u32;
+    pub fn mouse_present() -> i32;
+    pub fn mouse_get(state: *mut MouseState);
+    pub fn store_available() -> i32;
+    pub fn store_sync() -> i32;
+    pub fn store_get_info(info: *mut StoreInfo);
+
+    pub static kernel_start: u8;
+    pub static kernel_end: u8;
+}
+
+pub const TIMER_HZ: u32 = 100;
+pub const MAX_COLUMNS: usize = 128;
+pub const PIPE_SIZE: u32 = 2048;
+pub const PROCESS_BAD_FILE: i32 = -999;
+pub const PROCESS_NO_MEMORY: i32 = -998;
+pub const PROCESS_TOO_MANY: i32 = -997;
+pub const PROCESS_BAD_OUTPUT: i32 = -996;
+
+pub unsafe fn inb(port: u16) -> u8 {
+    let value: u8;
+    core::arch::asm!("in al, dx", out("al") value, in("dx") port);
+    value
+}
+
+pub unsafe fn outb(port: u16, value: u8) {
+    core::arch::asm!("out dx, al", in("dx") port, in("al") value);
+}
+
+pub unsafe fn outw(port: u16, value: u16) {
+    core::arch::asm!("out dx, ax", in("dx") port, in("ax") value);
+}
+
+/// The bytes of a C string, without its NUL.
+pub unsafe fn cstr<'a>(p: *const c_char) -> &'a [u8] {
+    if p.is_null() {
+        return &[];
+    }
+    core::ffi::CStr::from_ptr(p).to_bytes()
+}

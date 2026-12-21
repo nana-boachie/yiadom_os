@@ -49,7 +49,7 @@ stop.
 Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
 it to start over with a fresh disk.
 
-The default build is optimised for size: the kernel file is about 250 KiB,
+The default build is optimised for size: the kernel file is about 254 KiB,
 of which 169 KiB are the programs it carries for `/bin` (vi alone is 55 KiB). `.\build.ps1 -Debug` builds without
 optimisation and keeps symbols, which is easier to step through in a debugger.
 
@@ -429,17 +429,20 @@ doesn't change, and every step can be booted and tested on its own.
 | `rust/calc.rs` | `calc.c` | The `calc` expression parser |
 | `rust/pipe.rs` | `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
 | `rust/fs.rs` | `fs.c` | The filesystem tree: paths, create, remove, move, copy, reading and writing at an offset, and saving it as one block. Its nodes keep the C `struct fs_node` layout, since C code walks the tree |
+| `rust/shell.rs` | `shell.c` | The shell: line editor, history, Tab completion, the AI's guesses, `$` variables, quotes, `\|` `<` `>` `>>` `&`, and `sh` scripts. Each terminal's shell keeps its state in its terminal |
+| `rust/commands.rs` | `commands.c` | Every built-in command and the status bar task. Output goes through the C `kprintf`, so the wording is unchanged |
 | `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
 | `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
 | `rust/tcp.rs` | (new) | TCP connections (the client side) |
 | `rust/ai.rs` | (new) | The tiny AI: a learning character model, saved to `/etc/ai.model` |
-| `rust/c.rs` | | The C functions Rust calls (heap, tasks, panic) and `NoInterrupts` |
+| `rust/c.rs` | | The C functions and structs Rust uses (heap, tasks, console, processes, clock, `kprintf`) and `NoInterrupts` |
 
 Code that sleeps while other tasks change the same data (like a pipe) works
 through raw pointers instead of `&mut`, which would let the compiler assume
 nothing else changes it. A Rust panic shows the usual panic screen; it
 doesn't format a message, since `core::fmt` alone would add ~15 KB. The
-three moved modules cost about 1.1 KiB more than the C they replaced.
+five moved modules cost about 3.5 KiB more than the C they replaced, most
+of it Rust's bounds checks.
 
 ### Source map
 
@@ -457,8 +460,6 @@ three moved modules cost about 1.1 KiB more than the C they replaced.
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c` | Real-time clock, CPUID |
 | `rust/` | The parts of the kernel already moved to Rust (see below) |
-| `shell.c` | Line editor, completion, parsing, `<` `>` and `\|` |
-| `commands.c` | Every shell command |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
 | `user/*.rs` | The programs in `/bin` |

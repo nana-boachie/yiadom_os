@@ -65,6 +65,13 @@ struct terminal *console_terminal_of(const struct task *task);
 struct terminal *console_focused(void);                       /* gets the keys */
 void console_focus(struct terminal *t);
 int console_closing(void);               /* the caller's terminal is being closed */
+/* For the shell (src/rust/shell.rs): its state in the caller's terminal, the
+   command a program asked a new terminal to run (taken once), and closing
+   the terminal from `exit`. */
+void *console_shell(void);
+void console_set_shell(void *state);
+char *console_take_start_command(void);
+void console_close_own(void);
 void console_write_to(struct terminal *t, const char *text);
 
 void console_clear(void);
