@@ -41,6 +41,12 @@ int memcmp(const void *a, const void *b, size_t count)
     return 0;
 }
 
+/* Rust compares byte slices with bcmp: only "equal or not" matters. */
+int bcmp(const void *a, const void *b, size_t count)
+{
+    return memcmp(a, b, count);
+}
+
 size_t strlen(const char *text)
 {
     size_t n = 0;

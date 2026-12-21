@@ -428,6 +428,7 @@ doesn't change, and every step can be booted and tested on its own.
 | --- | --- | --- |
 | `rust/calc.rs` | `calc.c` | The `calc` expression parser |
 | `rust/pipe.rs` | `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
+| `rust/fs.rs` | `fs.c` | The filesystem tree: paths, create, remove, move, copy, reading and writing at an offset, and saving it as one block. Its nodes keep the C `struct fs_node` layout, since C code walks the tree |
 | `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
 | `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
 | `rust/tcp.rs` | (new) | TCP connections (the client side) |
@@ -437,8 +438,8 @@ doesn't change, and every step can be booted and tested on its own.
 Code that sleeps while other tasks change the same data (like a pipe) works
 through raw pointers instead of `&mut`, which would let the compiler assume
 nothing else changes it. A Rust panic shows the usual panic screen; it
-doesn't format a message, since `core::fmt` alone would add ~15 KB. The two
-modules cost about 0.2 KiB more than the C they replaced.
+doesn't format a message, since `core::fmt` alone would add ~15 KB. The
+three moved modules cost about 1.1 KiB more than the C they replaced.
 
 ### Source map
 
@@ -453,7 +454,6 @@ modules cost about 0.2 KiB more than the C they replaced.
 | `console.c`, `serial.c`, `kprintf.c` | Terminals (cells, cursor, keys, jobs per terminal), text output |
 | `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop, status bar, pointer, Alt+H help and program windows |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
-| `fs.c` | Filesystem tree, saving and loading it as one block |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c` | Real-time clock, CPUID |
 | `rust/` | The parts of the kernel already moved to Rust (see below) |
