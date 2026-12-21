@@ -56,6 +56,7 @@ const AI_LEARN: u32 = 39;
 const AI_SAY: u32 = 40;
 const AI_STATS: u32 = 41;
 const AI_FORGET: u32 = 42;
+const SCREEN: u32 = 43;
 
 #[inline(always)]
 pub fn syscall(number: u32, a: u32, b: u32, c: u32) -> i32 {
@@ -596,6 +597,11 @@ pub const KEY_UP: u16 = 0x80;
 pub const KEY_DOWN: u16 = 0x81;
 pub const KEY_LEFT: u16 = 0x82;
 pub const KEY_RIGHT: u16 = 0x83;
+pub const KEY_HOME: u16 = 0x84;
+pub const KEY_END: u16 = 0x85;
+pub const KEY_DELETE: u16 = 0x86;
+pub const KEY_PAGE_UP: u16 = 0x87;
+pub const KEY_PAGE_DOWN: u16 = 0x88;
 
 /// What happened in a window.
 #[derive(Clone, Copy, PartialEq)]
@@ -852,4 +858,30 @@ pub fn ai_stats() -> AiStats {
 
 pub fn ai_forget() {
     syscall(AI_FORGET, 0, 0, 0);
+}
+
+// ---- full-screen programs in a terminal -------------------------------------
+
+/// The size of the program's terminal: (columns, rows), below any status bar.
+pub fn screen_size() -> (usize, usize) {
+    let n = syscall(SCREEN, 0, 0, 0) as u32;
+    ((n >> 16) as usize, (n & 0xFFFF) as usize)
+}
+
+/// Puts cells (character | colour << 8) at a row and column of the terminal.
+pub fn screen_put(row: usize, column: usize, cells: &[u16]) {
+    syscall(SCREEN, 1 | (cells.len() as u32) << 8, (row << 16 | column) as u32, cells.as_ptr() as u32);
+}
+
+pub fn screen_cursor(row: usize, column: usize) {
+    syscall(SCREEN, 2, row as u32, column as u32);
+}
+
+pub fn screen_clear() {
+    syscall(SCREEN, 3, 0, 0);
+}
+
+/// With raw keys on, Ctrl+C reaches the program as key 3 instead of stopping it.
+pub fn raw_keys(on: bool) {
+    syscall(SCREEN, 4, on as u32, 0);
 }

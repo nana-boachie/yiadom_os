@@ -111,6 +111,8 @@ uint32_t console_output_count(void);
    when finished. */
 void console_put(unsigned row, unsigned column, const char *text, uint8_t attribute);
 void console_place_cursor(unsigned row, unsigned column);
+/* The same for a run of ready-made cells (character | attribute << 8). */
+void console_put_cells(unsigned row, unsigned column, const uint16_t *cells, unsigned count);
 /* The cell of the caller's console under a mouse position; 0 if outside. */
 int console_cell_at(int32_t x, int32_t y, unsigned *row, unsigned *column);
 

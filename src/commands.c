@@ -17,7 +17,6 @@
 #include "store.h"
 #include "task.h"
 #include "timer.h"
-#include "vi.h"
 
 #define OS_VERSION "0.3"
 
@@ -241,15 +240,6 @@ static void cmd_pwd(int argc, char **argv)
     char path[FS_PATH_MAX];
     fs_path(shell_cwd, path, sizeof path);
     kprintf("%s\n", path);
-}
-
-static void cmd_vi(int argc, char **argv)
-{
-    if (argc > 2) {
-        usage("vi");
-        return;
-    }
-    vi_edit(shell_cwd, argc > 1 ? argv[1] : 0);
 }
 
 /* ---- time ------------------------------------------------------------- */
@@ -596,7 +586,6 @@ static void cmd_shutdown(int argc, char **argv)
 const struct command shell_commands[] = {
     {"cd", "Files", "cd [path]", "Change the current folder (default: /home).", cmd_cd},
     {"pwd", "Files", "pwd", "Print the current folder.", cmd_pwd},
-    {"vi", "Files", "vi [file]", "Edit a file. i inserts, Esc returns to commands, :wq saves and quits, :q! quits without saving.", cmd_vi},
     {"date", "Time", "date", "Show the date and time from the real-time clock.", cmd_date},
     {"uptime", "Time", "uptime", "Time since boot.", cmd_uptime},
     {"calc", "Time", "calc expression", "Integer arithmetic: + - * / % ( ), hex like 0xFF.", cmd_calc},

@@ -35,7 +35,10 @@ enum {
     SYS_CURRENT_DIR, SYS_MOUSE, SYS_WINDOW_OPEN, SYS_WINDOW_DRAW, SYS_WINDOW_EVENT,
     SYS_WINDOW_CLOSE, SYS_NET_INFO, SYS_RESOLVE, SYS_PING, SYS_TCP_CONNECT, SYS_TCP_SEND,
     SYS_TCP_RECEIVE, SYS_TCP_CLOSE, SYS_AI_LEARN, SYS_AI_SAY, SYS_AI_STATS, SYS_AI_FORGET,
+    SYS_SCREEN,
 };
+/* SYS_SCREEN operations, in the low byte of a. */
+enum { SCREEN_SIZE, SCREEN_PUT, SCREEN_CURSOR, SCREEN_CLEAR, SCREEN_RAW_KEYS };
 
 /* An open file or folder. Folders are read one entry at a time. */
 struct handle {
@@ -86,6 +89,7 @@ struct process {
     uint8_t wants_input;        /* blocked until it reaches the foreground */
     uint8_t input_announced;
     uint8_t out_failed;
+    uint8_t raw_keys;           /* Ctrl+C reaches it as key 3 instead of stopping it */
     char name[16];
     char cwd[FS_PATH_MAX];
     char redirect[FS_PATH_MAX]; /* absolute path for > or >>, "" for none */
@@ -541,7 +545,12 @@ int process_group_interrupted(uint32_t g)
 
 int process_interrupt(struct terminal *t)
 {
-    if (!t || !t->foreground || !kill_group(t->foreground, 130))
+    if (!t || !t->foreground)
+        return 0;
+    for (int i = 0; i < MAX_PROCESSES; ++i)
+        if (running(&processes[i]) && processes[i].group == t->foreground && processes[i].raw_keys)
+            return 0; /* a full-screen program such as vi handles Ctrl+C itself */
+    if (!kill_group(t->foreground, 130))
         return 0;
     t->interrupted = t->foreground;
     console_write_to(t, "^C\n");
@@ -1287,6 +1296,34 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         ai_forget();
         result = 0;
         break;
+    case SYS_SCREEN: { /* full-screen drawing in the program's terminal */
+        unsigned columns, rows, count = a >> 8;
+        switch (a & 0xFF) {
+        case SCREEN_SIZE:
+            console_size(&columns, &rows);
+            result = (int32_t)(columns << 16 | rows);
+            break;
+        case SCREEN_PUT: /* b = row << 16 | column, c = cells */
+            if (count <= MAX_COLUMNS && user_range(c, count * 2)) {
+                console_put_cells(b >> 16, b & 0xFFFF, (const uint16_t *)c, count);
+                result = 0;
+            }
+            break;
+        case SCREEN_CURSOR:
+            console_place_cursor(b, c);
+            result = 0;
+            break;
+        case SCREEN_CLEAR:
+            console_clear();
+            result = 0;
+            break;
+        case SCREEN_RAW_KEYS:
+            me->raw_keys = b != 0;
+            result = 0;
+            break;
+        }
+        break;
+    }
     case SYS_TCP_CLOSE:
         tcp_close(me->pid, a);
         result = 0;

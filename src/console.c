@@ -339,6 +339,19 @@ void console_put(unsigned at_row, unsigned at_column, const char *text, uint8_t 
     irq_restore(flags);
 }
 
+void console_put_cells(unsigned at_row, unsigned at_column, const uint16_t *cells, unsigned count)
+{
+    struct terminal *t = console_terminal();
+    at_row += t->top;
+    if (at_row >= t->rows || at_column >= t->columns)
+        return;
+    if (count > t->columns - at_column)
+        count = t->columns - at_column;
+    uint32_t flags = irq_save();
+    memcpy(t->cells + at_row * t->columns + at_column, cells, count * sizeof *cells);
+    irq_restore(flags);
+}
+
 void console_place_cursor(unsigned at_row, unsigned at_column)
 {
     struct terminal *t = console_terminal();

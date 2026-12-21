@@ -49,8 +49,8 @@ stop.
 Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
 it to start over with a fresh disk.
 
-The default build is optimised for size: the kernel is about 40 KiB and uses
-about 64 KiB of memory once loaded. `.\build.ps1 -Debug` builds without
+The default build is optimised for size: the kernel file is about 226 KiB,
+of which 146 KiB are the programs it carries for `/bin` (vi alone is 55 KiB). `.\build.ps1 -Debug` builds without
 optimisation and keeps symbols, which is easier to step through in a debugger.
 
 ## What it does now
@@ -141,15 +141,28 @@ clock, uptime, task count, free memory and a button per terminal.
   to disk. The shell starts in `/home`. Programs open files and folders by
   handle (up to 32 each); a file that is open can't be deleted.
 - **Clock**: the CMOS real-time clock drives `date` and the status bar.
-- **vi**: a full-screen editor. Normal, Insert, `:` and `/` modes; counts
-  (`3dd`, `5j`); `h j k l` and arrows, `w b 0 ^ $ gg G`, PageUp/PageDown;
-  `i a I A o O`, `x X dd dw D J r yy p P`; `u` undo (32 levels); `/text`,
-  `n`, `N`; `:w [name]`, `:q`, `:q!`, `:wq`, `:x`, `ZZ`, `:<line>`,
-  `:set nu` / `:set nonu`; Ctrl+G shows file info.
+- **vi**: a Rust program (`/bin/vi`) that works like the classic vi, for
+  files up to 256 KB. On the desktop it opens its own window (mouse clicks
+  move the cursor, dragging selects); in text mode it draws in its terminal.
+  `:help` inside vi lists every key. It has:
+  - any operator (`d c y < > g~ gu gU`) with any motion or count: `w b e ge
+    W B E 0 ^ $ | f t F T ; , % { } ( ) H M L G gg n N * #`, `/` and `?`,
+    marks; text objects `iw aw iW aW i" a" i' i( a( i{ a{ i[ i< ip ap`;
+    `cw cc C s S x X D J gJ r R ~ Ctrl+A Ctrl+X`, and `.` to repeat;
+  - visual mode: `v`, `V`, Ctrl+V blocks with `I` and `A` on every line;
+  - registers `"a`-`"z` (`"A` appends), `"0`, `"_`; marks `ma 'a \`a`;
+    macros `qa ... q @a @@`; undo `u U` and redo Ctrl+R, up to 400 KB of
+    history; regex search with `\< \> \s \d \w [a-z] * \+ \=`;
+  - ex commands with ranges (`%`, `.`, `$`, `'a`, `/pat/`, `+N`):
+    `:s/old/new/gi` with `&`, `:g/pat/cmd`, `:v`, `:d :y :m :t :j :> :< :pu
+    :k`, `:e :r :w :sav :x :wq :q!`, `:set nu wrap ic hls ai et ts= sw=`,
+    `:reg`, `:marks`.
+  Ctrl+C does not stop it; Alt+Q on its window saves first (to
+  `/home/unsaved.txt` for a new file).
 
 | Group | Commands |
 | --- | --- |
-| Files | `cd`, `pwd`, `vi` (the other file commands are programs, below) |
+| Files | `cd`, `pwd` (the file commands are programs, below) |
 | Time | `date`, `uptime`, `calc <expression>`, `sleep <ms>` |
 | System | `uname`, `cpu`, `mem`, `ps`, `spawn [counter\|spinner]`, `kill <id>`, `mouse`, `color <0xBF>`, `heaptest`, `crash [null]`, `reboot`, `shutdown` |
 | Shell | `help [command]` (programs too), `clear`, `history`, `sh file [args]`, `set [name [value]]`, `exit [status]` |
@@ -211,6 +224,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `cat [file...]`, `wc [file...]` | Files by handle, or the input when given no file |
 | `cp`, `mv`, `rm [-r]`, `mkdir [-p]`, `touch`, `write file text` | Changing files and folders |
 | `echo text...` | Prints its arguments |
+| `vi [file]` | The text editor (above), in a window or its terminal |
 | `cal [month year]` | A calendar from the real-time clock, today highlighted |
 | `find [folder] [text]` | Every path below a folder whose name contains `text` |
 | `clicks [n]` | Waits for mouse clicks and says where they were |
@@ -331,6 +345,7 @@ eax, -1 on error):
 | 40 | ai_say | buffer holding a start (may be empty), capacity: writes a continuation after it; the total length |
 | 41 | ai_stats | buffer for characters learned, commands learned, slots used, slots |
 | 42 | ai_forget | clears what it learned |
+| 43 | screen | for full-screen programs in a terminal; low byte of the first value: 0 size (columns << 16 \| rows), 1 put cells (count in the upper bits; row << 16 \| column; cells), 2 cursor (row, column), 3 clear, 4 raw keys on/off (Ctrl+C then arrives as key 3) |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -429,7 +444,6 @@ modules cost about 0.2 KiB more than the C they replaced.
 | `rust/` | The parts of the kernel already moved to Rust (see below) |
 | `shell.c` | Line editor, completion, parsing, `<` `>` and `\|` |
 | `commands.c` | Every shell command |
-| `vi.c` | The vi editor |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
 | `user/*.rs` | The programs in `/bin` |
