@@ -431,17 +431,20 @@ doesn't change, and every step can be booted and tested on its own.
 | `rust/fs.rs` | `fs.c` | The filesystem tree: paths, create, remove, move, copy, reading and writing at an offset, and saving it as one block. Its nodes keep the C `struct fs_node` layout, since C code walks the tree |
 | `rust/shell.rs` | `shell.c` | The shell: line editor, history, Tab completion, the AI's guesses, `$` variables, quotes, `\|` `<` `>` `>>` `&`, and `sh` scripts. Each terminal's shell keeps its state in its terminal |
 | `rust/commands.rs` | `commands.c` | Every built-in command and the status bar task. Output goes through the C `kprintf`, so the wording is unchanged |
+| `rust/console.rs` | `console.c` | Terminals: cells, cursor, colours, scrolling, output capture for `>`, the status bar. `Terminal` keeps the C `struct terminal` layout, since the keyboard and process code use its fields; `console.h` checks the two match |
+| `rust/desktop.rs` | `desktop.c` | The tiling desktop: layout, drawing only what changed, the status bar buttons, the pointer, the Alt+H panel, Alt keys and clicks, and program windows with their events |
+| `rust/gfx.rs` | `gfx.c` | Graphics mode on the Bochs/QEMU adapter, the font copied from the VGA card, and the drawing the desktop uses |
 | `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
 | `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
 | `rust/tcp.rs` | (new) | TCP connections (the client side) |
 | `rust/ai.rs` | (new) | The tiny AI: a learning character model, saved to `/etc/ai.model` |
-| `rust/c.rs` | | The C functions and structs Rust uses (heap, tasks, console, processes, clock, `kprintf`) and `NoInterrupts` |
+| `rust/c.rs` | | The C functions and structs Rust uses (heap, tasks, processes, clock, `kprintf`) and `NoInterrupts` |
 
 Code that sleeps while other tasks change the same data (like a pipe) works
 through raw pointers instead of `&mut`, which would let the compiler assume
 nothing else changes it. A Rust panic shows the usual panic screen; it
 doesn't format a message, since `core::fmt` alone would add ~15 KB. The
-five moved modules cost about 3.5 KiB more than the C they replaced, most
+eight moved modules cost about 4 KiB more than the C they replaced, most
 of it Rust's bounds checks.
 
 ### Source map
@@ -454,8 +457,7 @@ of it Rust's bounds checks.
 | `pic.c`, `timer.c`, `keyboard.c`, `mouse.c` | Interrupt controller and drivers |
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
-| `console.c`, `serial.c`, `kprintf.c` | Terminals (cells, cursor, keys, jobs per terminal), text output |
-| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop, status bar, pointer, Alt+H help and program windows |
+| `serial.c`, `kprintf.c` | Serial port mirror, formatted text output (the terminals themselves are `rust/console.rs`) |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c` | Real-time clock, CPUID |
@@ -476,7 +478,7 @@ past them.
 16 KiB stack, and calls `kernel_main` with the bootloader magic value.
 `linker.ld` places the kernel at 1 MiB.
 
-`src/console.c` writes to VGA text memory at `0xB8000`. Each cell contains a
+`src/console.c` (now `src/rust/console.rs`) writes to VGA text memory at `0xB8000`. Each cell contains a
 character byte and a color byte. `row * 80 + column` locates a cell. `volatile`
 preserves hardware writes. The CPU halts with interrupts disabled afterward.
 There is no standard library or host OS underneath this kernel.

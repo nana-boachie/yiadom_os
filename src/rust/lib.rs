@@ -10,8 +10,11 @@ mod c; // the C functions and helpers Rust calls
 mod ai;
 mod calc;
 mod commands;
+mod console;
+mod desktop;
 mod e1000;
 mod fs;
+mod gfx;
 mod net;
 mod pipe;
 mod shell;

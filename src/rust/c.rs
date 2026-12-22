@@ -7,6 +7,7 @@ pub enum Task {}
 extern "C" {
     pub fn kmalloc(size: usize) -> *mut c_void;
     pub fn kfree(pointer: *mut c_void);
+    pub fn kzalloc(size: usize) -> *mut c_void;
     pub fn task_current() -> *mut Task;
     /// Sleeps until someone calls task_unblock; call with interrupts off.
     pub fn task_block();
@@ -67,6 +68,15 @@ impl Drop for NoInterrupts {
 
 // ---- for the shell and its commands (shell.rs, commands.rs) -----------------
 
+/// The console and the desktop are Rust's own (console.rs, desktop.rs).
+pub use crate::console::{
+    console_capture, console_capture_get, console_cell_at, console_clear, console_close_own, console_closing,
+    console_column, console_draw, console_draw_color, console_get_color, console_output_count, console_place_cursor,
+    console_put, console_putc, console_set_color, console_set_column, console_set_shell, console_shell, console_size,
+    console_status, console_take_start_command, console_write, Terminal, TaskWait,
+};
+pub use crate::desktop::desktop_active;
+
 /// A C `struct pipe` is Rust's own pipe::Pipe.
 pub use crate::pipe::Pipe;
 pub use crate::fs::Node;
@@ -82,6 +92,19 @@ pub struct TaskHead {
     pub wake_tick: u32,
     pub cpu_ticks: u32,
 }
+
+/// All of a C `struct task` (task.h); console.h checks where `term` is.
+#[repr(C)]
+pub struct TaskFields {
+    pub head: TaskHead,
+    pub page_directory: *mut u32,
+    pub brk: u32,
+    pub waiter: *mut Task,
+    pub wait: *mut TaskWait,
+    pub term: *mut Terminal,
+    pub next: *mut Task,
+}
+const _: () = assert!(core::mem::offset_of!(TaskFields, term) == 56);
 
 #[repr(C)]
 pub struct RtcTime {
@@ -140,31 +163,8 @@ extern "C" {
     pub fn ksnprintf(out: *mut c_char, size: usize, format: *const c_char, ...) -> i32;
     pub fn serial_putc(c: c_char);
 
-    pub fn console_shell() -> *mut c_void;
-    pub fn console_set_shell(state: *mut c_void);
-    pub fn console_take_start_command() -> *mut c_char;
-    pub fn console_close_own();
-    pub fn console_closing() -> i32;
-    pub fn console_size(columns: *mut u32, rows: *mut u32);
-    pub fn console_get_color() -> u8;
-    pub fn console_set_color(color: u8);
-    pub fn console_write(text: *const c_char);
-    pub fn console_putc(c: c_char);
-    pub fn console_clear();
-    pub fn console_column() -> u32;
-    pub fn console_set_column(column: u32);
-    pub fn console_draw(start: u32, text: *const c_char, cursor: u32);
-    pub fn console_draw_color(start: u32, text: *const c_char, attribute: u8);
-    pub fn console_output_count() -> u32;
-    pub fn console_capture(function: CaptureFn, context: *mut c_void);
-    pub fn console_capture_get(function: *mut CaptureFn, context: *mut *mut c_void);
-    pub fn console_status(text: *const c_char);
-    pub fn console_put(row: u32, column: u32, text: *const c_char, attribute: u8);
-    pub fn console_place_cursor(row: u32, column: u32);
-    pub fn console_cell_at(x: i32, y: i32, row: *mut u32, column: *mut u32) -> i32;
 
     pub fn keyboard_getkey_or(stop: extern "C" fn() -> i32) -> i32;
-    pub fn desktop_active() -> i32;
 
     pub fn process_has_news() -> i32;
     pub fn process_report();
@@ -221,6 +221,12 @@ pub unsafe fn inb(port: u16) -> u8 {
 
 pub unsafe fn outb(port: u16, value: u8) {
     core::arch::asm!("out dx, al", in("dx") port, in("al") value);
+}
+
+pub unsafe fn inw(port: u16) -> u16 {
+    let value: u16;
+    core::arch::asm!("in ax, dx", out("ax") value, in("dx") port);
+    value
 }
 
 pub unsafe fn outw(port: u16, value: u16) {

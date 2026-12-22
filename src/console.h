@@ -2,11 +2,12 @@
 #define YIADOM_CONSOLE_H
 
 #include "task.h"
+#include <stddef.h>
 #include <stdint.h>
 
 /* A terminal: a grid of character cells with a cursor, its own keyboard
    queue and its own shell. Text mode has one, drawn straight into VGA
-   memory; the desktop has several, painted into tiles by desktop.c.
+   memory; the desktop has several, painted into tiles by src/rust/desktop.rs.
    Every task writes to and reads from the terminal it was started in. */
 typedef void (*console_capture_fn)(char c, void *context);
 enum { MAX_COLUMNS = 128, TERMINAL_KEYS = 128, WINDOW_EVENTS = 32 };
@@ -39,7 +40,7 @@ struct terminal {
     void *shell;                  /* shell.c's state for this terminal */
     struct task_wait shell_ended;
     char *start_command;          /* run by a new shell before its first prompt */
-    /* desktop.c */
+    /* src/rust/desktop.rs */
     int32_t x, y, width, height;  /* the tile, in pixels */
     uint16_t *shown;              /* what is on the screen now */
     int drawn_cursor;             /* cell with the cursor drawn, -1 none */
@@ -51,6 +52,12 @@ struct terminal {
     struct window_event events[WINDOW_EVENTS];
     volatile unsigned event_head, event_tail;
 };
+/* src/rust/console.rs has the same struct; these keep the two in step. */
+_Static_assert(sizeof(struct terminal) == 652, "struct terminal changed: update src/rust/console.rs");
+_Static_assert(offsetof(struct terminal, keys) == 48 && offsetof(struct terminal, shell_ended) == 208 &&
+               offsetof(struct terminal, close_deadline) == 252 && offsetof(struct terminal, event_tail) == 648,
+               "struct terminal changed: update src/rust/console.rs");
+_Static_assert(offsetof(struct task, term) == 56, "struct task changed: update TaskFields in src/rust/c.rs");
 
 /* The text-mode terminal (VGA memory, row 0 the status bar); it is the
    focused one until the desktop starts. */
