@@ -1,6 +1,8 @@
 # Builds the user programs and the kernel on every push and pull request, so a
 # change that breaks the build shows up straight away. The GRUB ISO step needs
-# WSL, so it is skipped here (-NoIso).
+# WSL, so it is skipped here (-NoIso). The boot job then starts the kernel in
+# QEMU, in text mode and into the desktop, and fails if it panics or never
+# reaches the shell prompt.
 name: Build
 
 on:
@@ -35,3 +37,24 @@ jobs:
           name: yiadom-kernel
           path: build/yiadom.elf
           if-no-files-found: error
+
+  boot:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: yiadom-kernel
+          path: build
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86
+
+      - name: Boot in QEMU
+        run: bash .github/boot-test.sh build/yiadom.elf
