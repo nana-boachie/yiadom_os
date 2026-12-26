@@ -1,0 +1,37 @@
+# Builds the user programs and the kernel on every push and pull request, so a
+# change that breaks the build shows up straight away. The GRUB ISO step needs
+# WSL, so it is skipped here (-NoIso).
+name: Build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: latest
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i586-unknown-linux-gnu
+
+      - name: Build kernel and programs
+        shell: pwsh
+        run: ./build.ps1 -NoIso
+
+      - name: Keep the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: yiadom-kernel
+          path: build/yiadom.elf
+          if-no-files-found: error
