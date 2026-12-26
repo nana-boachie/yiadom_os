@@ -53,6 +53,12 @@ The default build is optimised for size: the kernel file is about 254 KiB,
 of which 169 KiB are the programs it carries for `/bin` (vi alone is 55 KiB). `.\build.ps1 -Debug` builds without
 optimisation and keeps symbols, which is easier to step through in a debugger.
 
+GitHub builds the kernel on every push and pull request, then boots it in QEMU
+twice, in text mode and into the desktop, and fails the check if it panics or
+never reaches the shell prompt. The boot test reads what the kernel writes to
+the serial port; to run it yourself in WSL (with `qemu-system-x86` installed),
+use `bash .github/boot-test.sh build/yiadom.elf`.
+
 ## What it does now
 
 Booting prints a checklist, then switches to a 1024 x 768 desktop of tiling

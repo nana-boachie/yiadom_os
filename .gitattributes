@@ -1,0 +1,2 @@
+# Shell scripts run in Linux (GitHub, WSL), so keep LF line endings on Windows.
+*.sh text eol=lf
