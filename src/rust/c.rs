@@ -19,7 +19,6 @@ extern "C" {
     pub fn paging_map(virtual_address: u32, physical_address: u32, flags: u32) -> i32;
     pub fn task_create(name: *const c_char, entry: extern "C" fn()) -> *mut Task;
     pub fn task_sleep(milliseconds: u32);
-    pub fn timer_milliseconds() -> u32;
 }
 
 pub const PAGE_SIZE: u32 = 4096;
@@ -77,6 +76,11 @@ pub use crate::console::{
 };
 pub use crate::desktop::desktop_active;
 
+/// The serial port, clock and timer are Rust's own (serial.rs, rtc.rs, timer.rs).
+pub use crate::rtc::{rtc_read, rtc_weekday_name, RtcTime};
+pub use crate::serial::serial_putc;
+pub use crate::timer::{timer_milliseconds, timer_ticks, TIMER_HZ};
+
 /// A C `struct pipe` is Rust's own pipe::Pipe.
 pub use crate::pipe::Pipe;
 pub use crate::fs::Node;
@@ -105,17 +109,6 @@ pub struct TaskFields {
     pub next: *mut Task,
 }
 const _: () = assert!(core::mem::offset_of!(TaskFields, term) == 56);
-
-#[repr(C)]
-pub struct RtcTime {
-    pub year: u32,
-    pub month: u32,
-    pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
-    pub second: u32,
-    pub weekday: u32,
-}
 
 #[repr(C)]
 pub struct CpuInfo {
@@ -161,7 +154,6 @@ pub type CaptureFn = Option<unsafe extern "C" fn(c: c_char, context: *mut c_void
 extern "C" {
     pub fn kprintf(format: *const c_char, ...);
     pub fn ksnprintf(out: *mut c_char, size: usize, format: *const c_char, ...) -> i32;
-    pub fn serial_putc(c: c_char);
 
 
     pub fn keyboard_getkey_or(stop: extern "C" fn() -> i32) -> i32;
@@ -187,9 +179,6 @@ extern "C" {
     pub fn task_kill(id: u32) -> i32;
     pub fn task_for_each(visit: extern "C" fn(task: *const TaskHead, context: *mut c_void), context: *mut c_void);
     pub fn task_state_name(state: u32) -> *const c_char;
-    pub fn timer_ticks() -> u32;
-    pub fn rtc_read(time: *mut RtcTime);
-    pub fn rtc_weekday_name(weekday: u32) -> *const c_char;
     pub fn cpu_identify(info: *mut CpuInfo);
     pub fn cpu_feature_list(info: *const CpuInfo, out: *mut c_char, size: u32);
     pub fn heap_get_stats(stats: *mut HeapStats);
@@ -205,7 +194,6 @@ extern "C" {
     pub static kernel_end: u8;
 }
 
-pub const TIMER_HZ: u32 = 100;
 pub const MAX_COLUMNS: usize = 128;
 pub const PIPE_SIZE: u32 = 2048;
 pub const PROCESS_BAD_FILE: i32 = -999;
