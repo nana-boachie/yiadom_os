@@ -80,6 +80,7 @@ pub use crate::desktop::desktop_active;
 pub use crate::rtc::{rtc_read, rtc_weekday_name, RtcTime};
 pub use crate::serial::serial_putc;
 pub use crate::timer::{timer_milliseconds, timer_ticks, TIMER_HZ};
+pub use crate::cpu::{cpu_feature_list, cpu_identify, CpuInfo};
 
 /// A C `struct pipe` is Rust's own pipe::Pipe.
 pub use crate::pipe::Pipe;
@@ -109,18 +110,6 @@ pub struct TaskFields {
     pub next: *mut Task,
 }
 const _: () = assert!(core::mem::offset_of!(TaskFields, term) == 56);
-
-#[repr(C)]
-pub struct CpuInfo {
-    pub vendor: [u8; 13],
-    pub brand: [u8; 49],
-    pub family: u32,
-    pub model: u32,
-    pub stepping: u32,
-    pub features_edx: u32,
-    pub features_ecx: u32,
-    pub has_cpuid: i32,
-}
 
 #[repr(C)]
 pub struct HeapStats {
@@ -179,8 +168,6 @@ extern "C" {
     pub fn task_kill(id: u32) -> i32;
     pub fn task_for_each(visit: extern "C" fn(task: *const TaskHead, context: *mut c_void), context: *mut c_void);
     pub fn task_state_name(state: u32) -> *const c_char;
-    pub fn cpu_identify(info: *mut CpuInfo);
-    pub fn cpu_feature_list(info: *const CpuInfo, out: *mut c_char, size: u32);
     pub fn heap_get_stats(stats: *mut HeapStats);
     pub fn pmm_total_bytes() -> u32;
     pub fn pmm_free_bytes() -> u32;
