@@ -5,9 +5,10 @@
 #include "paging.h"
 #include "pmm.h"
 
+/* #define, not enum: C99 enum constants must fit in an int. */
 #define HEAP_START 0xD0000000u
 #define HEAP_LIMIT 0xE0000000u
-#define MAGIC 0x59A0B10Cu
+enum { MAGIC = 0x59A0B10C };
 
 /* Blocks sit back to back in address order: a header, then the payload. */
 struct block {

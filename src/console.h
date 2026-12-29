@@ -1,6 +1,7 @@
 #ifndef YIADOM_CONSOLE_H
 #define YIADOM_CONSOLE_H
 
+#include "check.h"
 #include "task.h"
 #include <stdint.h>
 
