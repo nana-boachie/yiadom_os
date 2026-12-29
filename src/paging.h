@@ -14,7 +14,8 @@ int paging_map(uint32_t virtual_address, uint32_t physical_address, uint32_t fla
 
 /* Programs live between USER_BASE and USER_TOP; the kernel's RAM map below
    and its heap above are shared by every directory but not user-accessible. */
-enum { USER_BASE = 0x40000000u, USER_TOP = 0xC0000000u };
+#define USER_BASE 0x40000000u
+#define USER_TOP 0xC0000000u
 
 uint32_t *paging_new_directory(void);       /* 0 if out of memory or slots */
 void paging_free_directory(uint32_t *dir);  /* frees all user pages too */

@@ -424,11 +424,14 @@ entries give way, so it keeps what it sees often.
 
 ### Rust in the kernel
 
-The kernel is moving from C to Rust one module at a time. `src/rust` is one
+The whole OS is moving to C99 and assembly, one piece at a time, to keep it
+small and simple. The C is freestanding C99 (`-std=c99 -pedantic`), with
+assembly in its own `.S` files. Until the move is done, `src/rust` is one
 crate (`#![no_std]`) that `build.ps1` compiles into a static library and
-links in with the C files. Each module exports exactly the functions its C
-header declares (`#[no_mangle] extern "C"`), so the C code calling it
-doesn't change, and every step can be booted and tested on its own.
+links in with the C files. Each Rust module exports exactly the functions
+its C header declares (`#[no_mangle] extern "C"`), so each one can be
+swapped back to C without changing its callers, and every step can be
+booted and tested on its own. These parts are still in Rust:
 
 | Rust module | Was | Does |
 | --- | --- | --- |
@@ -440,25 +443,17 @@ doesn't change, and every step can be booted and tested on its own.
 | `rust/console.rs` | `console.c` | Terminals: cells, cursor, colours, scrolling, output capture for `>`, the status bar. `Terminal` keeps the C `struct terminal` layout, since the keyboard and process code use its fields; `console.h` checks the two match |
 | `rust/desktop.rs` | `desktop.c` | The tiling desktop: layout, drawing only what changed, the status bar buttons, the pointer, the Alt+H panel, Alt keys and clicks, and program windows with their events |
 | `rust/gfx.rs` | `gfx.c` | Graphics mode on the Bochs/QEMU adapter, the font copied from the VGA card, and the drawing the desktop uses |
-| `rust/serial.rs` | `serial.c` | The COM1 serial port that mirrors console output |
-| `rust/pic.rs` | `pic.c` | The two 8259 interrupt controllers: remapping, masks, end of interrupt, spurious IRQs |
-| `rust/rtc.rs` | `rtc.c` | The CMOS real-time clock and the day of the week |
-| `rust/timer.rs` | `timer.c` | The PIT timer: 100 ticks a second, each one a chance for the scheduler to switch tasks |
-| `rust/kstring.rs` | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends. The copies and fills are single `rep` instructions, so the compiler can't turn them into calls to themselves |
-| `rust/cpu.rs` | `cpu.c` | The processor's name and features, from CPUID |
-| `rust/gdt.rs` | `gdt.c` | The segment table and the task state segment that gives the CPU a kernel stack when a program is interrupted |
-| `rust/ata.rs` | `ata.c` | The IDE disk driver (polled reads and writes) |
 | `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
 | `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
 | `rust/tcp.rs` | (new) | TCP connections (the client side) |
 | `rust/ai.rs` | (new) | The tiny AI: a learning character model, saved to `/etc/ai.model` |
-| `rust/c.rs` | | The C functions and structs Rust uses (heap, tasks, processes, `kprintf`) and `NoInterrupts` |
+| `rust/c.rs` | | The C functions and structs Rust uses (heap, tasks, processes, clock, `kprintf`) and `NoInterrupts` |
 
 Code that sleeps while other tasks change the same data (like a pipe) works
 through raw pointers instead of `&mut`, which would let the compiler assume
 nothing else changes it. A Rust panic shows the usual panic screen; it
 doesn't format a message, since `core::fmt` alone would add ~15 KB. The
-sixteen moved modules cost about 4 KiB more than the C they replaced, most
+eight moved modules cost about 4 KiB more than the C they replaced, most
 of it Rust's bounds checks.
 
 ### Source map
@@ -467,12 +462,14 @@ of it Rust's bounds checks.
 | --- | --- |
 | `boot.S`, `linker.ld` | Multiboot entry, boot stack, memory layout |
 | `boot/grub.cfg` (top folder) | The GRUB menu |
-| `idt.c`, `isr.S` | Interrupt table, entry stubs, panics (the segments are `rust/gdt.rs`) |
-| `keyboard.c`, `mouse.c` | Keyboard and mouse drivers (the interrupt controller and timer are `rust/pic.rs` and `rust/timer.rs`) |
+| `gdt.c`, `idt.c`, `isr.S` | Segments, interrupt table, entry stubs, panics |
+| `pic.c`, `timer.c`, `keyboard.c`, `mouse.c` | Interrupt controller and drivers |
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
-| `kprintf.c` | Formatted text output (the serial mirror is `rust/serial.rs`, the terminals `rust/console.rs`) |
-| `store.c` | Two-copy saves with checksums, autosave (the disk driver is `rust/ata.rs`) |
+| `serial.c`, `kprintf.c` | Serial port mirror, formatted text output (the terminals themselves are `rust/console.rs`) |
+| `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
+| `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
+| `rtc.c`, `cpu.c` | Real-time clock, CPUID |
 | `rust/` | The parts of the kernel already moved to Rust (see below) |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |

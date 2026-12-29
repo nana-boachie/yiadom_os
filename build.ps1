@@ -68,7 +68,7 @@ try {
     $sources = @(Get-ChildItem src -File | Where-Object { $_.Extension -in '.S', '.c' } | ForEach-Object { "src/$($_.Name)" })
     $sources += 'build/programs.S'
     $sources += 'build/libyiadom_kernel.a'
-    $common = @('-target', 'x86-freestanding-none', '-mcpu=i686', '-std=c11', '-ffreestanding',
+    $common = @('-target', 'x86-freestanding-none', '-mcpu=i686', '-std=c99', '-pedantic', '-ffreestanding',
         '-fno-sanitize=all', '-fno-stack-protector', '-fno-pic', '-mno-sse', '-mno-mmx', '-msoft-float',
         '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',
         '-Wall', '-Wextra', '-Werror', '-Wno-date-time', '-nostdlib', '-static', '-Wl,--build-id=none', '-Wl,-T,linker.ld')

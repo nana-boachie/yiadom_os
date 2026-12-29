@@ -8,25 +8,17 @@
 
 mod c; // the C functions and helpers Rust calls
 mod ai;
-mod ata;
 mod calc;
 mod commands;
 mod console;
-mod cpu;
 mod desktop;
 mod e1000;
 mod fs;
-mod gdt;
 mod gfx;
-mod kstring;
 mod net;
-mod pic;
 mod pipe;
-mod rtc;
-mod serial;
 mod shell;
 mod tcp;
-mod timer;
 
 /// Rust code that hits a bug (an index out of range, say) ends up here.
 /// It doesn't format the details: that would pull in core::fmt, ~15 KB.

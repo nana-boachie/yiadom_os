@@ -1,6 +1,7 @@
 #include "store.h"
 #include "ai.h"
 #include "ata.h"
+#include "check.h"
 #include "fs.h"
 #include "heap.h"
 #include "io.h"
@@ -25,7 +26,8 @@ struct header {
     uint8_t padding[ATA_SECTOR_SIZE - 8 - 4 - 4 - 2 * 16 - 4];
 } __attribute__((packed));
 
-_Static_assert(sizeof(struct header) == ATA_SECTOR_SIZE, "header must fill one sector");
+/* The header must fill one sector. */
+STATIC_ASSERT(sizeof(struct header) == ATA_SECTOR_SIZE, header_fills_a_sector);
 
 static int available;
 static uint32_t slot_sectors;

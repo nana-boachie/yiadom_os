@@ -1,6 +1,7 @@
 #ifndef YIADOM_CONSOLE_H
 #define YIADOM_CONSOLE_H
 
+#include "check.h"
 #include "task.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -53,11 +54,13 @@ struct terminal {
     volatile unsigned event_head, event_tail;
 };
 /* src/rust/console.rs has the same struct; these keep the two in step. */
-_Static_assert(sizeof(struct terminal) == 652, "struct terminal changed: update src/rust/console.rs");
-_Static_assert(offsetof(struct terminal, keys) == 48 && offsetof(struct terminal, shell_ended) == 208 &&
-               offsetof(struct terminal, close_deadline) == 252 && offsetof(struct terminal, event_tail) == 648,
-               "struct terminal changed: update src/rust/console.rs");
-_Static_assert(offsetof(struct task, term) == 56, "struct task changed: update TaskFields in src/rust/c.rs");
+/* If one of these stops the build, update src/rust/console.rs (struct
+   terminal) or TaskFields in src/rust/c.rs (struct task) to match. */
+STATIC_ASSERT(sizeof(struct terminal) == 652, terminal_size);
+STATIC_ASSERT(offsetof(struct terminal, keys) == 48 && offsetof(struct terminal, shell_ended) == 208 &&
+              offsetof(struct terminal, close_deadline) == 252 && offsetof(struct terminal, event_tail) == 648,
+              terminal_layout);
+STATIC_ASSERT(offsetof(struct task, term) == 56, task_layout);
 
 /* The text-mode terminal (VGA memory, row 0 the status bar); it is the
    focused one until the desktop starts. */
