@@ -9,9 +9,6 @@ extern "C" {
     pub fn kfree(pointer: *mut c_void);
     pub fn kzalloc(size: usize) -> *mut c_void;
     pub fn task_current() -> *mut Task;
-    /// Sleeps until someone calls task_unblock; call with interrupts off.
-    pub fn task_block();
-    pub fn task_unblock(task: *mut Task);
     pub fn panic(message: *const c_char) -> !;
     /// A free 4 KiB frame of RAM (its physical address, which is also its
     /// address in the kernel: RAM is mapped 1:1), or 0 when memory is full.
@@ -77,8 +74,8 @@ pub use crate::console::{
 };
 pub use crate::desktop::desktop_active;
 
-/// A C `struct pipe` is Rust's own pipe::Pipe.
-pub use crate::pipe::Pipe;
+/// A C `struct pipe` (pipe.c): Rust only passes pointers to it around.
+pub enum Pipe {}
 pub use crate::fs::Node;
 
 /// The first fields of a C `struct task`, all `ps` reads.
@@ -157,8 +154,15 @@ pub struct MouseState {
 
 pub type CaptureFn = Option<unsafe extern "C" fn(c: c_char, context: *mut c_void)>;
 
-#[allow(improper_ctypes)] // Pipe is Rust's own, and C only passes it back
 extern "C" {
+    pub fn calc_evaluate(text: *const c_char, result: *mut i32, error: *mut *const c_char) -> i32;
+    pub fn pipe_new(limit: u32) -> *mut Pipe;
+    pub fn pipe_from(data: *const u8, length: u32) -> *mut Pipe;
+    pub fn pipe_open(pipe: *mut Pipe, writer: i32);
+    pub fn pipe_close(pipe: *mut Pipe, writer: i32);
+    pub fn pipe_read(pipe: *mut Pipe, buffer: *mut u8, capacity: u32) -> i32;
+    pub fn pipe_write(pipe: *mut Pipe, data: *const u8, length: u32) -> i32;
+    pub fn pipe_failed(pipe: *const Pipe) -> i32;
     pub fn kprintf(format: *const c_char, ...);
     pub fn ksnprintf(out: *mut c_char, size: usize, format: *const c_char, ...) -> i32;
     pub fn serial_putc(c: c_char);

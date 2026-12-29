@@ -345,7 +345,7 @@ unsafe fn cmd_calc(args: Args) {
     }
     let mut result = 0i32;
     let mut error: *const c_char = null();
-    if crate::calc::calc_evaluate(expression.as_ptr() as *const c_char, &mut result, &mut error) != 0 {
+    if c::calc_evaluate(expression.as_ptr() as *const c_char, &mut result, &mut error) != 0 {
         fail(c"calc", null(), error);
     } else {
         kprintf(c"= %d  (0x%X)\n".as_ptr(), result, result as u32);

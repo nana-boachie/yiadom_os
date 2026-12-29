@@ -708,7 +708,7 @@ impl Ends {
         let held = if writer { &mut self.writing[i] } else { &mut self.reading[i] };
         if *held {
             *held = false;
-            crate::pipe::pipe_close(self.pipes[i], writer as i32);
+            c::pipe_close(self.pipes[i], writer as i32);
         }
     }
 
@@ -724,7 +724,7 @@ impl Ends {
 unsafe fn drain(pipe: *mut Pipe, capture: &mut Capture) {
     let mut chunk = [0u8; 128];
     loop {
-        let n = crate::pipe::pipe_read(pipe, chunk.as_mut_ptr(), chunk.len() as u32);
+        let n = c::pipe_read(pipe, chunk.as_mut_ptr(), chunk.len() as u32);
         if n <= 0 {
             break;
         }
@@ -732,7 +732,7 @@ unsafe fn drain(pipe: *mut Pipe, capture: &mut Capture) {
             capture.push(b);
         }
     }
-    if crate::pipe::pipe_failed(pipe) != 0 {
+    if c::pipe_failed(pipe) != 0 {
         capture.failed = true;
     }
 }
@@ -740,7 +740,7 @@ unsafe fn drain(pipe: *mut Pipe, capture: &mut Capture) {
 /// Runs a parsed line; returns its status: the last program's exit code,
 /// or the built-in's.
 unsafe fn run_parsed(p: &mut Parsed, input: *const Node) -> i32 {
-    use crate::pipe::{pipe_close, pipe_from, pipe_new, pipe_open, pipe_write};
+    use c::{pipe_close, pipe_from, pipe_new, pipe_open, pipe_write};
     let last = p.count - 1;
     let programs = p.stages[..p.count].iter().filter(|s| s.command.is_none()).count();
     let group = if programs != 0 { c::process_group_new() } else { 0 };

@@ -435,8 +435,6 @@ booted and tested on its own. These parts are still in Rust:
 
 | Rust module | Was | Does |
 | --- | --- | --- |
-| `rust/calc.rs` | `calc.c` | The `calc` expression parser |
-| `rust/pipe.rs` | `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
 | `rust/fs.rs` | `fs.c` | The filesystem tree: paths, create, remove, move, copy, reading and writing at an offset, and saving it as one block. Its nodes keep the C `struct fs_node` layout, since C code walks the tree |
 | `rust/shell.rs` | `shell.c` | The shell: line editor, history, Tab completion, the AI's guesses, `$` variables, quotes, `\|` `<` `>` `>>` `&`, and `sh` scripts. Each terminal's shell keeps its state in its terminal |
 | `rust/commands.rs` | `commands.c` | Every built-in command and the status bar task. Output goes through the C `kprintf`, so the wording is unchanged |
@@ -453,8 +451,8 @@ Code that sleeps while other tasks change the same data (like a pipe) works
 through raw pointers instead of `&mut`, which would let the compiler assume
 nothing else changes it. A Rust panic shows the usual panic screen; it
 doesn't format a message, since `core::fmt` alone would add ~15 KB. The
-eight moved modules cost about 4 KiB more than the C they replaced, most
-of it Rust's bounds checks.
+Rust modules take more space than C doing the same work, most of it Rust's
+bounds checks, so each step back to C makes the kernel smaller.
 
 ### Source map
 
@@ -470,7 +468,8 @@ of it Rust's bounds checks.
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c` | Real-time clock, CPUID |
-| `rust/` | The parts of the kernel already moved to Rust (see below) |
+| `calc.c`, `pipe.c` | The `calc` expression parser; pipe buffers with blocking reads and writes |
+| `rust/` | The parts of the kernel still in Rust (see above) |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
 | `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
 | `user/*.rs` | The programs in `/bin` |
