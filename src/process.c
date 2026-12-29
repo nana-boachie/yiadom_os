@@ -18,11 +18,9 @@
 #include "task.h"
 #include "timer.h"
 
-enum {
-    STACK_PAGES = 8,                 /* 32 KiB of stack per program */
-    STACK_BOTTOM = USER_TOP - STACK_PAGES * PAGE_SIZE,
-    HEAP_LIMIT = STACK_BOTTOM - 0x100000, /* a 1 MiB gap catches overflows */
-};
+#define STACK_PAGES 8                          /* 32 KiB of stack per program */
+#define STACK_BOTTOM (USER_TOP - STACK_PAGES * PAGE_SIZE)
+#define HEAP_LIMIT (STACK_BOTTOM - 0x100000u)  /* a 1 MiB gap catches overflows */
 enum { MAX_ARGS = 16, MAX_PROCESSES = 7 /* one less than the page directories */ };
 enum { MAX_HANDLES = 32, FIRST_HANDLE = 3 /* 0, 1, 2: input, output, errors */ };
 enum { OPEN_READ = 1, OPEN_WRITE = 2, OPEN_CREATE = 4, OPEN_TRUNCATE = 8, OPEN_APPEND = 16 };

@@ -2,12 +2,11 @@
 #define YIADOM_CONSOLE_H
 
 #include "task.h"
-#include <stddef.h>
 #include <stdint.h>
 
 /* A terminal: a grid of character cells with a cursor, its own keyboard
    queue and its own shell. Text mode has one, drawn straight into VGA
-   memory; the desktop has several, painted into tiles by src/rust/desktop.rs.
+   memory; the desktop has several, painted into tiles by desktop.c.
    Every task writes to and reads from the terminal it was started in. */
 typedef void (*console_capture_fn)(char c, void *context);
 enum { MAX_COLUMNS = 128, TERMINAL_KEYS = 128, WINDOW_EVENTS = 32 };
@@ -40,7 +39,7 @@ struct terminal {
     void *shell;                  /* shell.c's state for this terminal */
     struct task_wait shell_ended;
     char *start_command;          /* run by a new shell before its first prompt */
-    /* src/rust/desktop.rs */
+    /* desktop.c */
     int32_t x, y, width, height;  /* the tile, in pixels */
     uint16_t *shown;              /* what is on the screen now */
     int drawn_cursor;             /* cell with the cursor drawn, -1 none */
@@ -52,12 +51,6 @@ struct terminal {
     struct window_event events[WINDOW_EVENTS];
     volatile unsigned event_head, event_tail;
 };
-/* src/rust/console.rs has the same struct; these keep the two in step. */
-_Static_assert(sizeof(struct terminal) == 652, "struct terminal changed: update src/rust/console.rs");
-_Static_assert(offsetof(struct terminal, keys) == 48 && offsetof(struct terminal, shell_ended) == 208 &&
-               offsetof(struct terminal, close_deadline) == 252 && offsetof(struct terminal, event_tail) == 648,
-               "struct terminal changed: update src/rust/console.rs");
-_Static_assert(offsetof(struct task, term) == 56, "struct task changed: update TaskFields in src/rust/c.rs");
 
 /* The text-mode terminal (VGA memory, row 0 the status bar); it is the
    focused one until the desktop starts. */
@@ -72,13 +65,6 @@ struct terminal *console_terminal_of(const struct task *task);
 struct terminal *console_focused(void);                       /* gets the keys */
 void console_focus(struct terminal *t);
 int console_closing(void);               /* the caller's terminal is being closed */
-/* For the shell (src/rust/shell.rs): its state in the caller's terminal, the
-   command a program asked a new terminal to run (taken once), and closing
-   the terminal from `exit`. */
-void *console_shell(void);
-void console_set_shell(void *state);
-char *console_take_start_command(void);
-void console_close_own(void);
 void console_write_to(struct terminal *t, const char *text);
 
 void console_clear(void);

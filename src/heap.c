@@ -5,7 +5,9 @@
 #include "paging.h"
 #include "pmm.h"
 
-enum { HEAP_START = 0xD0000000u, HEAP_LIMIT = 0xE0000000u, MAGIC = 0x59A0B10Cu };
+#define HEAP_START 0xD0000000u
+#define HEAP_LIMIT 0xE0000000u
+#define MAGIC 0x59A0B10Cu
 
 /* Blocks sit back to back in address order: a header, then the payload. */
 struct block {

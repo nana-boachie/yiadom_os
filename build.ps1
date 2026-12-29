@@ -1,5 +1,6 @@
-# Builds the user programs (Rust, in user/) and the kernel, which carries the
-# programs inside it and installs them into /bin at boot.
+# Builds the user programs (user/) and the kernel (src/), which carries the
+# programs inside it and installs them into /bin at boot. It is all C99 and
+# assembly, compiled by Zig's C compiler with every warning an error.
 # By default everything is optimised for size and stripped. Use -Debug for
 # an unoptimised kernel with symbols, easier to step through in a debugger.
 # It then makes build/yiadom.iso, a CD image that boots through GRUB, using
@@ -9,41 +10,38 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     New-Item -ItemType Directory -Force -Path build/user | Out-Null
+    $c99 = @('-target', 'x86-freestanding-none', '-std=c99', '-pedantic', '-ffreestanding',
+        '-fno-sanitize=all', '-fno-stack-protector', '-fno-pic', '-mno-sse', '-mno-mmx', '-msoft-float',
+        '-fno-asynchronous-unwind-tables', '-fno-unwind-tables', '-Wall', '-Wextra', '-Werror')
+    # -Os: favour small code. Separate sections per function and variable let
+    # the linker drop anything unused; -s strips symbols; -n stops the linker
+    # padding each section out to a page boundary in the file.
+    $small = @('-Os', '-ffunction-sections', '-fdata-sections', '-fomit-frame-pointer')
+    $link = @('-nostdlib', '-static', '-Wl,--build-id=none')
+    $smallLink = @('-Wl,--gc-sections', '-Wl,-s', '-Wl,-n')
 
     # ---- programs ----------------------------------------------------------
-    # Each user/<name>.rs (except sys.rs, the shared runtime) becomes
-    # /bin/<name>. rustc builds it for a 32-bit x86 without SSE (i586) as a
-    # static library, without Rust's standard library; Zig's linker places it
-    # at 0x40000000 using user/user.ld.
-    $programs = @()
-    $rustSources = @(Get-ChildItem user -Filter *.rs | Where-Object { $_.BaseName -ne 'sys' })
-    if ($rustSources.Count -and -not (Get-Command rustc -ErrorAction SilentlyContinue)) {
-        Write-Warning 'rustc not found: building the kernel without user programs.'
-        $rustSources = @()
-    }
-    foreach ($source in $rustSources) {
-        $name = $source.BaseName
-        & rustc --edition 2021 --target i586-unknown-linux-gnu --crate-type staticlib `
-            --crate-name $name -C opt-level=z -C panic=abort -C lto=fat -C codegen-units=1 `
-            -C relocation-model=static -C debuginfo=0 -C overflow-checks=off `
-            "user/$name.rs" -o "build/user/lib$name.a"
-        if ($LASTEXITCODE -ne 0) { throw "Rust program $name failed to compile." }
-        & zig cc -target x86-freestanding-none -mcpu=i586 -nostdlib -static `
-            '-Wl,-T,user/user.ld' '-Wl,--gc-sections' '-Wl,-s' '-Wl,-n' '-Wl,-u,_start' '-Wl,--build-id=none' `
-            user/mem.S "build/user/lib$name.a" -o "build/user/$name"
-        if ($LASTEXITCODE -ne 0) { throw "Program $name failed to link." }
-        $programs += $name
+    # Each user/<name>.c becomes /bin/<name>, linked with the shared runtime
+    # (sys.c and mem.S) and placed at 0x40000000 by user/user.ld.
+    & zig cc @c99 @small -mcpu=i586 -c user/sys.c -o build/sys.o
+    if ($LASTEXITCODE -ne 0) { throw 'user/sys.c failed to compile.' }
+    & zig cc -target x86-freestanding-none -c user/mem.S -o build/mem.o
+    if ($LASTEXITCODE -ne 0) { throw 'user/mem.S failed to assemble.' }
+    $programs = @(Get-ChildItem user -Filter *.c | Where-Object { $_.BaseName -ne 'sys' } | ForEach-Object { $_.BaseName })
+    foreach ($name in $programs) {
+        & zig cc @c99 @small @link @smallLink -mcpu=i586 '-Wl,-T,user/user.ld' "user/$name.c" build/sys.o build/mem.o -o "build/user/$name"
+        if ($LASTEXITCODE -ne 0) { throw "Program $name failed to build." }
     }
 
     # The kernel embeds each program with .incbin, listed in a table that
-    # src/process.c reads, with the first //! line of its source as its help.
+    # src/process.c reads, with the first line of its source as its help.
     $root = (Get-Location).Path -replace '\\', '/'
     $asm = @('.section .rodata', '.balign 4', '.global builtin_programs, builtin_program_count',
         "builtin_program_count: .long $($programs.Count)", 'builtin_programs:')
     for ($i = 0; $i -lt $programs.Count; $i++) { $asm += ".long name$i, data$i, end$i - data$i, help$i" }
     for ($i = 0; $i -lt $programs.Count; $i++) {
-        $doc = (Get-Content "user/$($programs[$i]).rs" | Where-Object { $_ -like '//!*' } | Select-Object -First 1)
-        $doc = "$doc".TrimStart('/', '!', ' ') -replace '\\', '\\' -replace '"', '\"'
+        $doc = Get-Content "user/$($programs[$i]).c" -TotalCount 1
+        $doc = "$doc".Trim('/', '*', ' ') -replace '\\', '\\' -replace '"', '\"'
         $asm += "name${i}: .asciz `"$($programs[$i])`""
         $asm += "help${i}: .asciz `"$doc`""
         $asm += "data${i}: .incbin `"$root/build/user/$($programs[$i])`""
@@ -53,35 +51,10 @@ try {
     Set-Content -Path build/programs.S -Value $asm -Encoding ascii
 
     # ---- kernel --------------------------------------------------------------
-    # The kernel is moving from C to Rust a module at a time: src/rust is one
-    # crate, built into a static library and linked in with the C files. It
-    # exports the functions the C headers declare, so C calls it unchanged.
-    if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'rustc is needed for the kernel (src/rust).' }
-    $rustMode = if ($Debug) { @('-C', 'opt-level=0', '-g') } else {
-        @('-C', 'opt-level=z', '-C', 'lto=fat', '-C', 'codegen-units=1', '-C', 'debuginfo=0') }
-    $env:YIADOM_BUILT = (Get-Date).ToString('MMM d yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-    & rustc --edition 2021 --target i586-unknown-linux-gnu --crate-type staticlib --crate-name yiadom_kernel `
-        -C panic=abort -C relocation-model=static -C overflow-checks=off @rustMode `
-        src/rust/lib.rs -o build/libyiadom_kernel.a
-    if ($LASTEXITCODE -ne 0) { throw 'The Rust part of the kernel failed to compile.' }
-
     $sources = @(Get-ChildItem src -File | Where-Object { $_.Extension -in '.S', '.c' } | ForEach-Object { "src/$($_.Name)" })
     $sources += 'build/programs.S'
-    $sources += 'build/libyiadom_kernel.a'
-    $common = @('-target', 'x86-freestanding-none', '-mcpu=i686', '-std=c11', '-ffreestanding',
-        '-fno-sanitize=all', '-fno-stack-protector', '-fno-pic', '-mno-sse', '-mno-mmx', '-msoft-float',
-        '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',
-        '-Wall', '-Wextra', '-Werror', '-Wno-date-time', '-nostdlib', '-static', '-Wl,--build-id=none', '-Wl,-T,linker.ld')
-    if ($Debug) {
-        $mode = @('-O0', '-g')
-    } else {
-        # -Os: favour small code. Separate sections per function and variable
-        # let the linker drop anything unused; -s strips symbols; -n stops the
-        # linker padding each section out to a page boundary in the file.
-        $mode = @('-Os', '-ffunction-sections', '-fdata-sections', '-fomit-frame-pointer',
-            '-Wl,--gc-sections', '-Wl,-s', '-Wl,-n')
-    }
-    & zig cc @common @mode @sources -o build/yiadom.elf
+    $mode = if ($Debug) { @('-O0', '-g') } else { $small + $smallLink }
+    & zig cc @c99 @mode @link -mcpu=i686 -Wno-date-time '-Wl,-T,linker.ld' @sources -o build/yiadom.elf
     if ($LASTEXITCODE -ne 0) { throw 'Kernel compilation failed.' }
     $size = (Get-Item build/yiadom.elf).Length
     $sizes = ($programs | ForEach-Object { "$_ $((Get-Item "build/user/$_").Length) B" }) -join ', '

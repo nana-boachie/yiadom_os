@@ -1,6 +1,6 @@
-# memcpy and friends for programs. Rust's core library calls these but,
-# without a C library, nothing provides them. Written in assembly because a
-# compiler can turn a plain C or Rust copy loop back into a memcpy call.
+# memcpy and friends for programs. The compiler calls these but, without a C
+# library, nothing provides them. Written in assembly because a compiler can
+# turn a plain C copy loop back into a memcpy call.
 .text
 .global memcpy, memmove, memset, memcmp, bcmp, strlen
 

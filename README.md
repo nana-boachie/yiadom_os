@@ -1,19 +1,12 @@
 # Yiadom OS
 
-A fresh C operating system for learning, starting with a tiny 32-bit x86 kernel.
-Assembly sets up the stack; kernel behavior is C. Zig supplies the C compiler
-and linker.
+A small 32-bit x86 operating system for learning, written only in C99 and
+assembly: the kernel and every program. Zig supplies the C compiler and
+linker; `build.ps1` compiles with `-std=c99 -pedantic -Werror`.
 
 ## Build and run on Windows
 
-Requirements: PowerShell, Zig, QEMU for x86, and Rust for the programs in
-`user/` with its 32-bit no-SSE target:
-
-```powershell
-rustup target add i586-unknown-linux-gnu
-```
-
-Without Rust the kernel still builds, just with an empty `/bin`.
+Requirements: PowerShell, Zig and QEMU for x86.
 
 To boot through GRUB, as a real PC would, the build also needs GRUB's image
 tools in WSL (once):
@@ -29,7 +22,7 @@ wsl -d archlinux -- sudo pacman -S --needed grub libisoburn mtools
 ```
 
 This builds `build/yiadom.elf` and `build/yiadom.iso` (a bootable CD image,
-about 700 KiB, made by `grub-mkrescue` in WSL) and boots the CD in QEMU. GRUB
+about 820 KiB, made by `grub-mkrescue` in WSL) and boots the CD in QEMU. GRUB
 shows a menu for 3 seconds:
 
 - **Yiadom OS**: the normal boot, into the desktop.
@@ -49,8 +42,8 @@ stop.
 Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
 it to start over with a fresh disk.
 
-The default build is optimised for size: the kernel file is about 254 KiB,
-of which 169 KiB are the programs it carries for `/bin` (vi alone is 55 KiB). `.\build.ps1 -Debug` builds without
+The default build is optimised for size: the kernel file is about 198 KiB,
+of which 123 KiB are the programs it carries for `/bin` (vi alone is 45 KiB). `.\build.ps1 -Debug` builds without
 optimisation and keeps symbols, which is easier to step through in a debugger.
 
 ## What it does now
@@ -141,7 +134,7 @@ clock, uptime, task count, free memory and a button per terminal.
   to disk. The shell starts in `/home`. Programs open files and folders by
   handle (up to 32 each); a file that is open can't be deleted.
 - **Clock**: the CMOS real-time clock drives `date` and the status bar.
-- **vi**: a Rust program (`/bin/vi`) that works like the classic vi, for
+- **vi**: a program (`/bin/vi`) that works like the classic vi, for
   files up to 256 KB. On the desktop it opens its own window (mouse clicks
   move the cursor, dragging selects); in text mode it draws in its terminal.
   `:help` inside vi lists every key. It has:
@@ -216,9 +209,9 @@ enables SSE, so those instructions fault as "Invalid opcode".
 
 ### Programs
 
-Programs are written in Rust in `user/`. `build.ps1` compiles each
-`user/<name>.rs` (with `-C opt-level=z`, LTO and `panic=abort`, no standard
-library), links it at `0x40000000`, and embeds it in the kernel, which copies
+Programs are written in C99 in `user/`. `build.ps1` compiles each
+`user/<name>.c` (for size, with no standard library), links it with the
+runtime at `0x40000000`, and embeds it in the kernel, which copies
 it to `/bin/<name>` at boot. Type its name in the shell to run it:
 
 | Program | What it shows |
@@ -255,21 +248,23 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 
 On the desktop a program can open a window: a tile of its own that it draws
 in, placed like a terminal (Alt+Q, Alt+M, Alt+F and clicks work on it). Start
-it with `&` to keep using the terminal. In Rust:
+it with `&` to keep using the terminal:
 
-```rust
-let mut w = Window::open().unwrap();      // None in text mode or with 8 tiles open
-loop {
-    match w.wait() {                        // or w.event(ms): None when the time is up
-        Event::Redraw(width, height) => {   // new, moved or resized: draw everything
-            w.fill(0, 0, width, height, 0x16191E);
-            w.text(10, 10, "hello", 0xFFFFFF, 0x16191E);
-            w.line(0, 40, width, 40, 0x6FA8F5);
-        }
-        Event::Key(k) => { /* letters, or KEY_UP .. KEY_RIGHT; 3 is Ctrl+C */ }
-        Event::MouseDown(x, y, buttons) | Event::MouseMove(x, y, buttons) => {}
-        Event::Close => return 0,           // Alt+Q: stopped anyway after 3 s
-        _ => {}
+```c
+struct event e;
+if (!window_open())                 /* 0 in text mode or with 8 tiles open */
+    return 1;
+while (window_event(&e, FOREVER)) { /* or a time in ms: 0 when it is up */
+    if (e.kind == EVENT_REDRAW) {   /* new, moved or resized: draw everything */
+        draw_fill(0, 0, e.x, e.y, 0x16191E);
+        draw_text(10, 10, "hello", 0xFFFFFF, 0x16191E);
+        draw_line(0, 40, e.x, 40, 0x6FA8F5);
+    } else if (e.kind == EVENT_KEY) {
+        /* e.key: letters, or KEY_UP .. KEY_PAGE_DOWN; 3 is Ctrl+C */
+    } else if (e.kind == EVENT_MOUSE_DOWN || e.kind == EVENT_MOUSE_MOVE) {
+        /* e.x, e.y, e.buttons */
+    } else if (e.kind == EVENT_CLOSE) {
+        break;                      /* Alt+Q: stopped anyway after 3 s */
     }
 }
 ```
@@ -277,42 +272,35 @@ loop {
 Drawing is batched (64 shapes a system call) and clipped to the window; the
 kernel's font does the text, so programs carry none. The window closes when
 the program ends. Nothing is kept for a window: when it moves or another tile
-covers it, the program gets `Redraw` and draws again, which keeps memory use
-tiny (`clock` is 4.6 KB, `paint` 3.8 KB).
+covers it, the program gets `EVENT_REDRAW` and draws again, which keeps memory use
+tiny (`clock` is 3.6 KB, `paint` 3.1 KB).
 
-Each program's first `//!` line is its help: `help ls` shows it.
+The comment on a program's first line is its help: `help ls` shows it.
 
 The filters read what is piped in, a file sent with `<`, or what you type
 (end it with Ctrl+D).
 
-To add one, create `user/myprog.rs`:
+To add one, create `user/myprog.c`:
 
-```rust
-#![no_std]
-#![no_main]
+```c
+/* myprog [name]: says hi. */
+#include "sys.h"
 
-mod sys;
-use sys::*;
-
-fn main(args: Args) -> i32 {
+int main(int argc, char **argv)
+{
     print("Hi, ");
-    print(args.get(1));
+    print(argc > 1 ? argv[1] : "you");
     print("!\n");
-    0 // exit code
+    return 0; /* exit code */
 }
 ```
 
-`user/sys.rs` is the runtime: `print`, `print_num`, `eprint` (to the
-screen even inside a pipe), `Output` (buffered output, much faster into a
-pipe), `read_line` (None at the end of input), `read_input`,
-`read_all_lines`, `get_key`, `sleep`, `time_ms`, `pid`, `alloc`,
-`File` (`open` with `READ_ONLY`, `WRITE_ONLY`, `CREATE`, `TRUNCATE`,
-`APPEND`; `read`, `write`, `seek`, `next_entry` for folders; closed when
-dropped), `stat`, `make_dir`, `remove`, `rename`, `error_text`, `fail`,
-`set_color`, `date`, `change_dir`, `current_dir`, `mouse`, `mouse_wait`, `Window` and
-`Event` (see Windows above), `num_text`, `read_file`, `write_file`, `append_file`, `spawn`, `wait`,
-`parse_int`, `has_flag`, `option_num`, `join_path`, `base_name` and `exit`. It avoids `core::fmt` to keep
-programs to a few KiB.
+`user/sys.h` lists the runtime (`user/sys.c`): text and number helpers,
+printing (buffered, so it is fast into a pipe) and `eprint` (to the screen
+even inside a pipe), reading lines and keys, files and folders, starting
+programs, windows, the network and the tiny AI. Only the parts a program uses
+end up in it, so most programs are 1 to 4 KB. The stack is 32 KiB: make big
+buffers `static`.
 
 System calls (`int 0x80`; eax = number, ebx/ecx/edx = arguments, result in
 eax, -1 on error):
@@ -383,7 +371,7 @@ answers DNS at 10.0.2.3, and passes connections on to the internet through
 Windows. 10.0.2.2 is the Windows PC itself, so `fetch http://10.0.2.2:8000/`
 reaches a web server running on it.
 
-The stack is written in Rust and kept small (about 13 KiB): a kernel task
+The stack (`e1000.c`, `net.c`, `tcp.c`) is kept small: a kernel task
 called `net` checks the card every 10 ms, so there are no interrupt handlers;
 packets are built straight in the card's buffers. TCP keeps sent data until
 it is acknowledged, sends it again after 1, 2, 4, 8 s, advertises its free
@@ -416,37 +404,6 @@ entries give way, so it keeps what it sees often.
   and on `sync` and `shutdown`), so it keeps learning across boots.
   `ai forget` starts it over.
 
-### Rust in the kernel
-
-The kernel is moving from C to Rust one module at a time. `src/rust` is one
-crate (`#![no_std]`) that `build.ps1` compiles into a static library and
-links in with the C files. Each module exports exactly the functions its C
-header declares (`#[no_mangle] extern "C"`), so the C code calling it
-doesn't change, and every step can be booted and tested on its own.
-
-| Rust module | Was | Does |
-| --- | --- | --- |
-| `rust/calc.rs` | `calc.c` | The `calc` expression parser |
-| `rust/pipe.rs` | `pipe.c` | Pipe buffers: blocking reads and writes, end of input |
-| `rust/fs.rs` | `fs.c` | The filesystem tree: paths, create, remove, move, copy, reading and writing at an offset, and saving it as one block. Its nodes keep the C `struct fs_node` layout, since C code walks the tree |
-| `rust/shell.rs` | `shell.c` | The shell: line editor, history, Tab completion, the AI's guesses, `$` variables, quotes, `\|` `<` `>` `>>` `&`, and `sh` scripts. Each terminal's shell keeps its state in its terminal |
-| `rust/commands.rs` | `commands.c` | Every built-in command and the status bar task. Output goes through the C `kprintf`, so the wording is unchanged |
-| `rust/console.rs` | `console.c` | Terminals: cells, cursor, colours, scrolling, output capture for `>`, the status bar. `Terminal` keeps the C `struct terminal` layout, since the keyboard and process code use its fields; `console.h` checks the two match |
-| `rust/desktop.rs` | `desktop.c` | The tiling desktop: layout, drawing only what changed, the status bar buttons, the pointer, the Alt+H panel, Alt keys and clicks, and program windows with their events |
-| `rust/gfx.rs` | `gfx.c` | Graphics mode on the Bochs/QEMU adapter, the font copied from the VGA card, and the drawing the desktop uses |
-| `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
-| `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
-| `rust/tcp.rs` | (new) | TCP connections (the client side) |
-| `rust/ai.rs` | (new) | The tiny AI: a learning character model, saved to `/etc/ai.model` |
-| `rust/c.rs` | | The C functions and structs Rust uses (heap, tasks, processes, clock, `kprintf`) and `NoInterrupts` |
-
-Code that sleeps while other tasks change the same data (like a pipe) works
-through raw pointers instead of `&mut`, which would let the compiler assume
-nothing else changes it. A Rust panic shows the usual panic screen; it
-doesn't format a message, since `core::fmt` alone would add ~15 KB. The
-eight moved modules cost about 4 KiB more than the C they replaced, most
-of it Rust's bounds checks.
-
 ### Source map
 
 | File | Purpose |
@@ -457,14 +414,19 @@ of it Rust's bounds checks.
 | `pic.c`, `timer.c`, `keyboard.c`, `mouse.c` | Interrupt controller and drivers |
 | `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
-| `serial.c`, `kprintf.c` | Serial port mirror, formatted text output (the terminals themselves are `rust/console.rs`) |
+| `serial.c`, `kprintf.c` | Serial port mirror, formatted text output |
+| `console.c` | Terminals: cells, cursor, colours, scrolling, output capture for `>`, the status bar |
+| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop and program windows |
+| `shell.c`, `commands.c`, `calc.c` | The shell and scripts, built-in commands, the `calc` parser |
+| `fs.c`, `pipe.c` | The filesystem tree, pipe buffers |
+| `e1000.c`, `net.c`, `tcp.c` | Network card; ARP, IP, ICMP, UDP, DHCP and DNS; TCP connections |
+| `ai.c` | The tiny AI: a learning character model |
 | `kstring.c` | `memset`, `memcpy`, `strcmp` and friends |
 | `ata.c`, `store.c` | Disk driver; two-copy saves with checksums, autosave |
 | `rtc.c`, `cpu.c` | Real-time clock, CPUID |
-| `rust/` | The parts of the kernel already moved to Rust (see below) |
 | `process.c` | Program loading (ELF), the process table, jobs, system calls, program faults |
-| `user/sys.rs`, `user/mem.S` | Runtime for Rust programs |
-| `user/*.rs` | The programs in `/bin` |
+| `user/sys.h`, `user/sys.c`, `user/mem.S` | Runtime for programs |
+| `user/*.c` | The programs in `/bin` |
 | `kernel.c` | Boot sequence |
 
 ## Early lessons
@@ -478,7 +440,7 @@ past them.
 16 KiB stack, and calls `kernel_main` with the bootloader magic value.
 `linker.ld` places the kernel at 1 MiB.
 
-`src/console.c` (now `src/rust/console.rs`) writes to VGA text memory at `0xB8000`. Each cell contains a
+`src/console.c` writes to VGA text memory at `0xB8000`. Each cell contains a
 character byte and a color byte. `row * 80 + column` locates a cell. `volatile`
 preserves hardware writes. The CPU halts with interrupts disabled afterward.
 There is no standard library or host OS underneath this kernel.
@@ -562,13 +524,12 @@ Experiments:
 Done: console, GDT and IDT, exception reports, timer and keyboard interrupts,
 physical memory, paging, kernel heap, preemptive kernel tasks, an in-memory
 filesystem saved to disk, the real-time clock, an interactive shell, vi,
-Rust programs running in ring 3 with system calls, background jobs with
+programs running in ring 3 with system calls, background jobs with
 programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
 date and folder calls for programs, a PS/2 mouse, and a tiling desktop of
-terminals in graphics mode, windows that Rust programs draw in, and
-networking (DHCP, DNS, ping, TCP and an HTTP client) and a tiny learning AI,
-both written in Rust.
+terminals in graphics mode, windows that programs draw in, and
+networking (DHCP, DNS, ping, TCP and an HTTP client) and a tiny learning AI.
 
 Next:
 

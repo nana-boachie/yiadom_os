@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* The tiny AI (src/rust/ai.rs): a character model that learns your
+/* The tiny AI (ai.c): a character model that learns your
    commands and text you give it, saved in /etc/ai.model. */
 
 struct ai_stats {

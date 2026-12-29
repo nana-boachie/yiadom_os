@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* The network stack, written in Rust (src/rust/net.rs and tcp.rs).
+/* The network stack (net.c and tcp.c).
    Addresses are in host order: 10.0.2.15 is 0x0A00020F. */
 
 struct net_info {
