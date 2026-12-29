@@ -5,23 +5,14 @@ use core::ffi::{c_char, c_void};
 pub enum Task {}
 
 extern "C" {
-    pub fn kmalloc(size: usize) -> *mut c_void;
-    pub fn kfree(pointer: *mut c_void);
-    pub fn kzalloc(size: usize) -> *mut c_void;
     pub fn task_current() -> *mut Task;
     /// Sleeps until someone calls task_unblock; call with interrupts off.
     pub fn task_block();
     pub fn task_unblock(task: *mut Task);
     pub fn panic(message: *const c_char) -> !;
-    /// A free 4 KiB frame of RAM (its physical address, which is also its
-    /// address in the kernel: RAM is mapped 1:1), or 0 when memory is full.
-    pub fn pmm_alloc() -> u32;
-    pub fn paging_map(virtual_address: u32, physical_address: u32, flags: u32) -> i32;
     pub fn task_create(name: *const c_char, entry: extern "C" fn()) -> *mut Task;
     pub fn task_sleep(milliseconds: u32);
 }
-
-pub const PAGE_SIZE: u32 = 4096;
 
 pub unsafe fn outl(port: u16, value: u32) {
     core::arch::asm!("out dx, eax", in("dx") port, in("eax") value);
@@ -81,6 +72,10 @@ pub use crate::rtc::{rtc_read, rtc_weekday_name, RtcTime};
 pub use crate::serial::serial_putc;
 pub use crate::timer::{timer_milliseconds, timer_ticks, TIMER_HZ};
 pub use crate::cpu::{cpu_feature_list, cpu_identify, CpuInfo};
+/// Memory is Rust's own too (pmm.rs, paging.rs, heap.rs).
+pub use crate::heap::{heap_get_stats, kfree, kmalloc, kzalloc, HeapStats};
+pub use crate::paging::paging_map;
+pub use crate::pmm::{pmm_alloc, pmm_free_bytes, pmm_total_bytes, PAGE_SIZE};
 
 /// A C `struct pipe` is Rust's own pipe::Pipe.
 pub use crate::pipe::Pipe;
@@ -110,14 +105,6 @@ pub struct TaskFields {
     pub next: *mut Task,
 }
 const _: () = assert!(core::mem::offset_of!(TaskFields, term) == 56);
-
-#[repr(C)]
-pub struct HeapStats {
-    pub mapped_bytes: u32,
-    pub used_bytes: u32,
-    pub free_bytes: u32,
-    pub blocks: u32,
-}
 
 #[repr(C)]
 pub struct StoreInfo {
@@ -168,9 +155,6 @@ extern "C" {
     pub fn task_kill(id: u32) -> i32;
     pub fn task_for_each(visit: extern "C" fn(task: *const TaskHead, context: *mut c_void), context: *mut c_void);
     pub fn task_state_name(state: u32) -> *const c_char;
-    pub fn heap_get_stats(stats: *mut HeapStats);
-    pub fn pmm_total_bytes() -> u32;
-    pub fn pmm_free_bytes() -> u32;
     pub fn mouse_present() -> i32;
     pub fn mouse_get(state: *mut MouseState);
     pub fn store_available() -> i32;

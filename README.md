@@ -448,6 +448,9 @@ doesn't change, and every step can be booted and tested on its own.
 | `rust/cpu.rs` | `cpu.c` | The processor's name and features, from CPUID |
 | `rust/gdt.rs` | `gdt.c` | The segment table and the task state segment that gives the CPU a kernel stack when a program is interrupted |
 | `rust/ata.rs` | `ata.c` | The IDE disk driver (polled reads and writes) |
+| `rust/pmm.rs` | `pmm.c` | Physical memory: a bitmap of 4 KiB frames, built from the bootloader's memory map |
+| `rust/paging.rs` | `paging.c` | Page tables: the kernel's 1:1 map of RAM, and a directory per program that shares the kernel's part |
+| `rust/heap.rs` | `heap.c` | The kernel heap: `kmalloc`, `kzalloc`, `kfree` |
 | `rust/e1000.rs` | (new) | The Intel e1000 network card driver |
 | `rust/net.rs` | (new) | Ethernet, ARP, IPv4, ICMP, UDP, DHCP and DNS, and the calls for programs |
 | `rust/tcp.rs` | (new) | TCP connections (the client side) |
@@ -458,7 +461,7 @@ Code that sleeps while other tasks change the same data (like a pipe) works
 through raw pointers instead of `&mut`, which would let the compiler assume
 nothing else changes it. A Rust panic shows the usual panic screen; it
 doesn't format a message, since `core::fmt` alone would add ~15 KB. The
-sixteen moved modules cost about 4 KiB more than the C they replaced, most
+nineteen moved modules cost about 4 KiB more than the C they replaced, most
 of it Rust's bounds checks.
 
 ### Source map
@@ -469,7 +472,6 @@ of it Rust's bounds checks.
 | `boot/grub.cfg` (top folder) | The GRUB menu |
 | `idt.c`, `isr.S` | Interrupt table, entry stubs, panics (the segments are `rust/gdt.rs`) |
 | `keyboard.c`, `mouse.c` | Keyboard and mouse drivers (the interrupt controller and timer are `rust/pic.rs` and `rust/timer.rs`) |
-| `pmm.c`, `paging.c`, `heap.c` | Frames, page tables, kernel heap |
 | `task.c` | Tasks and the scheduler |
 | `kprintf.c` | Formatted text output (the serial mirror is `rust/serial.rs`, the terminals `rust/console.rs`) |
 | `store.c` | Two-copy saves with checksums, autosave (the disk driver is `rust/ata.rs`) |
