@@ -16,9 +16,13 @@ mod e1000;
 mod fs;
 mod gfx;
 mod net;
+mod pic;
 mod pipe;
+mod rtc;
+mod serial;
 mod shell;
 mod tcp;
+mod timer;
 
 /// Rust code that hits a bug (an index out of range, say) ends up here.
 /// It doesn't format the details: that would pull in core::fmt, ~15 KB.

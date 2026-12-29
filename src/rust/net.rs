@@ -73,7 +73,7 @@ pub fn with<R>(f: impl FnOnce(&mut Net) -> R) -> R {
 }
 
 pub fn now() -> u32 {
-    unsafe { c::timer_milliseconds() }
+    c::timer_milliseconds()
 }
 
 /// Waits (10 ms at a time) until `check` gives an answer or `timeout_ms` passes.
