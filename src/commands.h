@@ -31,5 +31,6 @@ void shell_cmd_exit(int argc, char **argv);
 
 void commands_start_background(void);
 void commands_print_banner(void);
+void commands_power_off(int restart); /* saves the files first; doesn't return */
 
 #endif

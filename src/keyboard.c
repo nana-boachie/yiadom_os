@@ -86,7 +86,7 @@ static struct interrupt_frame *on_key(struct interrupt_frame *frame)
         ctrl = !released; /* left and right Ctrl */
     } else if (code == ALT) {
         alt = !released;  /* left and right Alt: the desktop's keys */
-    } else if (!released && alt && desktop_active()) {
+    } else if (!released && ((alt && desktop_active()) || desktop_takes_keys())) {
         int key = was_extended ? extended_key(code) : code < sizeof normal_map - 1 ? normal_map[code] : 0;
         if (shift && key == '\t')
             key = KEY_BACKTAB;

@@ -22,7 +22,7 @@ wsl -d archlinux -- sudo pacman -S --needed grub libisoburn mtools
 ```
 
 This builds `build/yiadom.elf` and `build/yiadom.iso` (a bootable CD image,
-about 820 KiB, made by `grub-mkrescue` in WSL) and boots the CD in QEMU. GRUB
+about 836 KiB, made by `grub-mkrescue` in WSL) and boots the CD in QEMU. GRUB
 shows a menu for 3 seconds:
 
 - **Yiadom OS**: the normal boot, into the desktop.
@@ -42,8 +42,8 @@ stop.
 Your files are saved to `yiadom-disk.img` (4 MiB, created on first run). Delete
 it to start over with a fresh disk.
 
-The default build is optimised for size: the kernel file is about 198 KiB,
-of which 123 KiB are the programs it carries for `/bin` (vi alone is 45 KiB). `.\build.ps1 -Debug` builds without
+The default build is optimised for size: the kernel file is about 214 KiB,
+of which 133 KiB are the programs it carries for `/bin` (vi alone is 46 KiB). `.\build.ps1 -Debug` builds without
 optimisation and keeps symbols, which is easier to step through in a debugger.
 
 GitHub builds the kernel on every push and pull request, then boots it in QEMU
@@ -55,24 +55,33 @@ use `bash .github/boot-test.sh build/yiadom.elf`.
 ## What it does now
 
 Booting prints a checklist, then switches to a 1024 x 768 desktop of tiling
-terminals, each running its own shell. A status bar along the top shows the
-clock, uptime, task count, free memory and a button per terminal.
+terminals, each running its own shell. A bar along the top has the Menu
+button, the clock, uptime, task count, free memory and a button per tile. The
+first time a disk is used, a welcome window gives a short tour (`welcome`
+shows it again).
 
 - **Desktop**: terminals tile themselves: the first fills the left half and
-  the rest stack on the right. Keys (Alt is the desktop's key):
+  the rest stack on the right. Each has a title bar with full-screen and
+  close buttons. **Menu** (top left, or Alt+A) opens Files, vi, Paint, Clock,
+  Snake, a terminal or the welcome tour, and restarts or shuts down (choose
+  it twice). Keys (Alt is the desktop's key):
 
   | Keys | Does |
   | --- | --- |
   | Alt+Shift+Enter (or Alt+Enter) | Open a terminal (up to 8). QEMU's window on Windows catches plain Alt+Enter, so Shift helps it through |
-  | Alt+Q, or `exit` | Close the focused terminal and stop everything started in it |
+  | Alt+A | The menu: arrows and Enter choose, Esc closes |
+  | Alt+Q, `exit`, or the X button | Close the focused terminal and stop everything started in it |
   | Alt+Tab, Alt+arrows, Alt+1..8, a click | Move the focus |
   | Alt+M | Make the focused terminal the main (left) one |
-  | Alt+F | Show the focused terminal full screen, and back |
+  | Alt+F, or the triangle button | Show the focused terminal full screen, and back |
+  | Dragging the mouse | Select text in a terminal, which copies it |
+  | Alt+V, or a right-click | Paste into the terminal, or into vi |
   | Alt+H | Show all these keys on screen (the top bar reminds you) |
 
   Each terminal has its own shell, folder, history, variables, jobs and
   Ctrl+C. Programs print to the terminal they were started in, even when it
-  isn't focused. Alt+Tab may switch Windows apps instead unless QEMU has the
+  isn't focused. Pasting never runs the last line by itself: press Enter. A
+  yank or a mouse selection in vi copies too, and `"+p` pastes there. Alt+Tab may switch Windows apps instead unless QEMU has the
   keyboard (click into its window). With no graphics card that QEMU's
   `-vga std` provides, or with the text-mode menu entry, the OS stays on the
   80 x 25 text screen.
@@ -124,7 +133,9 @@ clock, uptime, task count, free memory and a button per terminal.
   the COM1 serial port.
 - **Shell**: a line editor (Left/Right, Home/End, Delete, Ctrl+A/E/U),
   Up/Down history, Tab completion for commands and file names, double
-  quotes, `>` / `>>` to save any command's output to a file, `<` to read
+  quotes, single quotes (which also keep `$` as it is; a quote inside a word
+  such as `don't` is just a letter), a suggestion when a command doesn't
+  exist (`dir` suggests `ls`), `help` sorted by task with examples, `>` / `>>` to save any command's output to a file, `<` to read
   one, and `|` pipes. Output
   from background tasks never garbles the line you are typing.
 - **Mouse**: a PS/2 mouse driver (IRQ 12). `mouse` tries it out: a
@@ -165,8 +176,10 @@ clock, uptime, task count, free memory and a button per terminal.
   a new terminal. Space shows a preview (beside the list in a wide tile,
   below it in a narrow one). Typing filters the folder by name; Backspace
   and Esc edit or clear the search, and go up a folder when it is empty.
-  Ctrl+N makes a file, Ctrl+D a folder, Ctrl+R renames, Delete deletes
-  (it asks, and asks again before emptying a folder), Ctrl+C / Ctrl+X /
+  Ctrl+N makes a file, Ctrl+D a folder, Ctrl+R renames, Delete moves
+  things to `/home/Trash` and Ctrl+Z puts the last one back. Ctrl+T opens the
+  Trash, where a right-click puts things back where they were, deletes them
+  forever or empties it (`rm` still deletes for good). Ctrl+C / Ctrl+X /
   Ctrl+V copy, cut and paste (folders with everything in them; a copy of
   `a.txt` in the same folder becomes `a-copy.txt`), Ctrl+S sorts by name
   or size, Ctrl+L reloads. A right-click opens a menu with the same
@@ -227,11 +240,11 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `primes [-l] [limit]` | A CPU-bound program; the timer still preempts it. `-l` lists every prime |
 | `crashme null\|kernel\|port\|halt\|divide\|stack\|pointer` | Each kind of fault stops only the program |
 | `run [-C folder] [-p] prog args , prog args ...` | Starting programs from a program (spawn and wait); `-p` runs them at the same time, `-C` in another folder |
-| `grep [-v] [-i] [-c] text` | Lines containing `text`; `-v` the others, `-i` any case, `-c` just count |
-| `head [-n N]`, `tail [-n N]` | The first or last N lines (10 by default) |
-| `sort [-r] [-n]` | Lines in order; `-n` by number, `-r` reversed |
-| `uniq [-c]` | Drops repeated lines; `-c` counts them |
-| `upper` | Capital letters |
+| `grep [-v] [-i] [-c] text [file]` | Lines containing `text`; `-v` the others, `-i` any case, `-c` just count |
+| `head [-n N] [file]`, `tail [-n N] [file]` | The first or last N lines (10 by default) |
+| `sort [-r] [-n] [file]` | Lines in order; `-n` by number, `-r` reversed |
+| `uniq [-c] [file]` | Drops repeated lines; `-c` counts them |
+| `upper [file]` | Capital letters |
 | `ls [path...]`, `tree [path]` | Folder listings, read entry by entry through a folder handle |
 | `cat [file...]`, `wc [file...]` | Files by handle, or the input when given no file |
 | `cp`, `mv`, `rm [-r]`, `mkdir [-p]`, `touch`, `write file text` | Changing files and folders |
@@ -241,6 +254,7 @@ it to `/bin/<name>` at boot. Type its name in the shell to run it:
 | `cal [month year]` | A calendar from the real-time clock, today highlighted |
 | `find [folder] [text]` | Every path below a folder whose name contains `text` |
 | `clicks [n]` | Waits for mouse clicks and says where they were |
+| `welcome` | The tour shown when a disk is first used |
 | `clock` | A window with an analogue clock and the date |
 | `paint [file]` | A window to draw in: click a colour, left paints, right erases; `s` saves (default `/home/picture.pnt`), `c` clears, `q` or Alt+Q saves and quits |
 | `snake` | An original snake-style game in a window: arrows or WASD, `p` pauses, Space plays again |
@@ -304,7 +318,7 @@ int main(int argc, char **argv)
 `user/sys.h` lists the runtime (`user/sys.c`): text and number helpers,
 printing (buffered, so it is fast into a pipe) and `eprint` (to the screen
 even inside a pipe), reading lines and keys, files and folders, starting
-programs, windows, the network and the tiny AI. Only the parts a program uses
+programs, windows, the clipboard, the network and the tiny AI. Only the parts a program uses
 end up in it, so most programs are 1 to 4 KB. The stack is 32 KiB: make big
 buffers `static`.
 
@@ -355,6 +369,7 @@ eax, -1 on error):
 | 42 | ai_forget | clears what it learned |
 | 43 | screen | for full-screen programs in a terminal; low byte of the first value: 0 size (columns << 16 \| rows), 1 put cells (count in the upper bits; row << 16 \| column; cells), 2 cursor (row, column), 3 clear, 4 raw keys on/off (Ctrl+C then arrives as key 3) |
 | 44 | terminal | command line, length: opens a new desktop terminal whose shell runs it; -1 with no desktop or no room |
+| 45 | clipboard | buffer, length, 1 to copy the clipboard into it (returns how many bytes) or 0 to set it |
 
 File calls return a negative error code on failure (1 not found, 2 already
 exists, 3 not a folder, 4 is a folder, 5 not empty, 6 bad name, 7 out of
@@ -422,7 +437,7 @@ entries give way, so it keeps what it sees often.
 | `task.c` | Tasks and the scheduler |
 | `serial.c`, `kprintf.c` | Serial port mirror, formatted text output |
 | `console.c` | Terminals: cells, cursor, colours, scrolling, output capture for `>`, the status bar |
-| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop and program windows |
+| `gfx.c`, `desktop.c` | Graphics mode and drawing; the tiling desktop, its menu, copy and paste, and program windows |
 | `shell.c`, `commands.c`, `calc.c` | The shell and scripts, built-in commands, the `calc` parser |
 | `fs.c`, `pipe.c` | The filesystem tree, pipe buffers |
 | `e1000.c`, `net.c`, `tcp.c` | Network card; ARP, IP, ICMP, UDP, DHCP and DNS; TCP connections |
@@ -535,7 +550,8 @@ programs that start other programs, pipes, booting through GRUB, and file
 handles (`ls`, `cat` and the other file tools are programs), scripts, and
 date and folder calls for programs, a PS/2 mouse, and a tiling desktop of
 terminals in graphics mode, windows that programs draw in, and
-networking (DHCP, DNS, ping, TCP and an HTTP client) and a tiny learning AI.
+networking (DHCP, DNS, ping, TCP and an HTTP client), a tiny learning AI, and
+an app menu, copy and paste, a Trash and a welcome tour for newcomers.
 
 Next:
 

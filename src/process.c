@@ -34,7 +34,7 @@ enum {
     SYS_WINDOW_CLOSE, SYS_NET_INFO, SYS_RESOLVE, SYS_PING, SYS_TCP_CONNECT, SYS_TCP_SEND,
     SYS_TCP_RECEIVE, SYS_TCP_CLOSE, SYS_AI_LEARN, SYS_AI_SAY, SYS_AI_STATS, SYS_AI_FORGET,
     SYS_SCREEN,
-    SYS_TERMINAL,
+    SYS_TERMINAL, SYS_CLIPBOARD,
 };
 /* SYS_SCREEN operations, in the low byte of a. */
 enum { SCREEN_SIZE, SCREEN_PUT, SCREEN_CURSOR, SCREEN_CLEAR, SCREEN_RAW_KEYS };
@@ -795,15 +795,12 @@ static struct fs_node *folder(const struct process *p)
     return dir && dir->is_dir ? dir : fs_root();
 }
 
-static int32_t spawn(struct process *me, uint32_t text, uint32_t length, int detached)
+/* Starts the program a command line names (words split at spaces only),
+   blocked; 0 and *error if it can't. */
+static struct process *start_line(const char *cwd, char *line, uint32_t parent, struct task *waiter, int *error)
 {
-    char line[256];
     char *argv[MAX_ARGS];
     int argc = 0;
-    if (!user_range(text, length) || length >= sizeof line)
-        return -1;
-    memcpy(line, (const void *)text, length);
-    line[length] = 0;
     for (char *c = line; *c && argc < MAX_ARGS;) {
         while (*c == ' ')
             *c++ = 0;
@@ -813,11 +810,38 @@ static int32_t spawn(struct process *me, uint32_t text, uint32_t length, int det
         while (*c && *c != ' ')
             ++c;
     }
-    struct fs_node *file = argc ? process_find(folder(me), argv[0]) : 0;
-    if (!file || file->is_dir)
-        return -1;
+    struct fs_node *dir = fs_lookup(0, cwd);
+    struct fs_node *file = argc ? process_find(dir ? dir : fs_root(), argv[0]) : 0;
+    *error = PROCESS_NOT_FOUND;
+    return file && !file->is_dir ? start(cwd, file, argc, argv, parent, waiter, error) : 0;
+}
+
+int process_launch(const char *command, struct terminal *term)
+{
+    char line[256];
     int error;
-    struct process *child = start(me->cwd, file, argc, argv, me->pid, task_current(), &error);
+    strlcopy(line, command, sizeof line);
+    struct task *me = task_current();
+    struct terminal *own = me->term;
+    me->term = term; /* a new program prints where its starter does */
+    struct process *p = start_line("/home", line, 0, 0, &error);
+    me->term = own;
+    if (!p)
+        return error;
+    p->group = process_group_new();
+    task_unblock(p->task);
+    return 0;
+}
+
+static int32_t spawn(struct process *me, uint32_t text, uint32_t length, int detached)
+{
+    char line[256];
+    int error;
+    if (!user_range(text, length) || length >= sizeof line)
+        return -1;
+    memcpy(line, (const void *)text, length);
+    line[length] = 0;
+    struct process *child = start_line(me->cwd, line, me->pid, task_current(), &error);
     if (!child)
         return -1;
     if (detached) { /* on its own: nobody waits for it, and its slot frees itself */
@@ -934,6 +958,22 @@ static int32_t read_input(struct process *me, char *buffer, uint32_t capacity)
         return 0; /* Ctrl+D */
     buffer[n] = '\n';
     return n + 1;
+}
+
+/* The next line of a file, like pipe_line. */
+static int32_t file_line(struct handle *h, char *buffer, uint32_t capacity)
+{
+    uint32_t length = 0;
+    char c;
+    while (length < capacity) {
+        if (!fs_read_at(h->node, h->position, &c, 1))
+            return length ? (int32_t)length : -1;
+        ++h->position;
+        if (c == '\n')
+            break;
+        buffer[length++] = c == '\t' || (c >= ' ' && c < 127) ? c : '?';
+    }
+    return (int32_t)length;
 }
 
 static int32_t read_handle(struct process *me, uint32_t number, uint32_t buffer, uint32_t length)
@@ -1123,7 +1163,11 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         }
         break;
     case SYS_READ_LINE:
-        if (user_range(a, b) && me->in) {
+        if (user_range(a, b) && c) { /* from an open file */
+            struct handle *h = handle(me, c);
+            if (h && !h->node->is_dir && (h->flags & OPEN_READ))
+                result = file_line(h, (char *)a, b);
+        } else if (user_range(a, b) && me->in) {
             result = pipe_line(me->in, (char *)a, b);
         } else if (user_range(a, b)) {
             wait_for_terminal(me);
@@ -1339,7 +1383,9 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
             break;
         struct mouse_state m;
         mouse_get(&m);
+        me->term->mouse_tick = timer_ticks(); /* the desktop leaves its clicks alone */
         while (b && m.events == a) {
+            me->term->mouse_tick = timer_ticks();
             task_sleep(10);
             mouse_get(&m);
         }
@@ -1356,6 +1402,10 @@ struct interrupt_frame *process_syscall(struct interrupt_frame *frame)
         result = desktop_request_terminal(line);
         break;
     }
+    case SYS_CLIPBOARD: /* c = 1: copies it to a (b bytes at most); 0: sets it */
+        if (user_range(a, b))
+            result = c ? (int32_t)desktop_clipboard_get((char *)a, b) : desktop_clipboard_set((const char *)a, b) - 1;
+        break;
     case SYS_COLOR: /* only when writing to the screen */
         if (!me->pipe_out && !output_owner(me) && !(console_capturing() && me->group >= me->term->capture_from))
             console_set_color((uint8_t)a);

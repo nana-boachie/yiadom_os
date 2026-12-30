@@ -3,7 +3,8 @@
    One row per file or folder, folders first. Enter or a double-click opens
    the item in the right program (vi, paint, or a new terminal for programs
    and scripts); Space shows a preview. Typing filters the folder by name.
-   Ctrl+C, Ctrl+X and Ctrl+V copy and move; a right-click opens a menu. */
+   Ctrl+C, Ctrl+X and Ctrl+V copy and move; a right-click opens a menu.
+   Delete moves things to /home/Trash, where they can be put back. */
 #include "sys.h"
 
 enum {
@@ -35,11 +36,18 @@ static const struct {
 };
 
 /* What the bottom line is busy with. */
-enum { BROWSE, NEW_FILE, NEW_FOLDER, RENAME, CONFIRM_DELETE, CONFIRM_DELETE_ALL, MENU };
+enum { BROWSE, NEW_FILE, NEW_FOLDER, RENAME, CONFIRM_DELETE, CONFIRM_DELETE_ALL, CONFIRM_EMPTY, MENU };
 
-enum { M_OPEN, M_PREVIEW, M_RENAME, M_DELETE, M_COPY, M_CUT, M_PASTE, M_NEW_FILE, M_NEW_FOLDER, MENU_ITEMS };
+/* Deleted things wait here. The list in ORIGINS remembers where each came
+   from: its name in the Trash, a tab, and the path it had. */
+#define TRASH "/home/Trash"
+#define ORIGINS ".origins"
+
+enum { M_OPEN, M_PREVIEW, M_RENAME, M_DELETE, M_COPY, M_CUT, M_PASTE, M_NEW_FILE, M_NEW_FOLDER,
+       M_TRASH /* or put back */, M_EMPTY, MENU_ITEMS };
 static const char *const menu[] = {
     "Open", "Preview", "Rename", "Delete", "Copy", "Cut", "Paste", "New file", "New folder",
+    "Open Trash", "Empty Trash",
 };
 
 static int width, height;
@@ -50,6 +58,7 @@ static uint32_t signature; /* changes when the folder does */
 static char cwd[PATH_SIZE], clip[PATH_SIZE];
 static int clip_cut, by_size, preview, mode;
 static char search[NAME], input[NAME];
+static char last_trashed[NAME]; /* its name in the Trash: Ctrl+Z puts it back */
 static char target[NAME]; /* the item a prompt or confirmation is about */
 static char message[LINE];
 static int message_error;
@@ -81,6 +90,9 @@ static void say_failed(const char *what, const char *name, int code)
     say(what, name, ": ", 1);
     append(message, LINE, error_text(code));
 }
+
+static int in_trash(void) { return starts_with(cwd, TRASH) && (!cwd[sizeof TRASH - 1] || cwd[sizeof TRASH - 1] == '/'); }
+static int at_trash(void) { return !strcmp(cwd, TRASH); }
 
 static int is_up(const struct entry *item) { return !strcmp(item->name, ".."); }
 
@@ -186,7 +198,10 @@ static void load(void)
         say_failed("Can't open ", cwd, folder);
     } else {
         while (count < MAX_ITEMS && folder_next(folder, &items[count])) {
-            const struct entry *item = &items[count++];
+            const struct entry *item = &items[count];
+            if (at_trash() && !strcmp(item->name, ORIGINS))
+                continue;
+            count++;
             for (const char *c = item->name; *c; c++)
                 signature = signature * 31 + (uint8_t)*c;
             signature = signature * 31 + item->size + item->is_folder;
@@ -422,7 +437,7 @@ static void draw_list(void)
 static void draw_status(void)
 {
     static const char *const hints[] = {
-        "Enter open  Space preview  type to search  Ctrl+N/D new file/folder  Ctrl+R rename  Del delete  Ctrl+C/X/V copy/cut/paste",
+        "Enter open  Space preview  type to search  Ctrl+N/D new file/folder  Ctrl+R rename  Del to Trash  Ctrl+C/X/V copy/cut/paste",
         "Enter open  Space preview  type to search  Right-click: more",
         "Enter open  Right-click: more",
     };
@@ -437,8 +452,11 @@ static void draw_status(void)
         color = ERROR;
         append(line, LINE, mode == CONFIRM_DELETE ? "Delete " : "Folder ");
         append(line, LINE, target);
-        append(line, LINE, mode == CONFIRM_DELETE ? "? Press y to delete, any other key to keep it"
+        append(line, LINE, mode == CONFIRM_DELETE ? " forever? y/n"
                                                   : " isn't empty. Delete it and everything in it? y/n");
+    } else if (mode == CONFIRM_EMPTY) {
+        color = ERROR;
+        append(line, LINE, "Delete everything in the Trash forever? y/n");
     } else if (message[0]) {
         color = message_error ? ERROR : GOOD;
         append(line, LINE, message);
@@ -447,7 +465,7 @@ static void draw_status(void)
         while (i < 2 && (int)strlen(hints[i]) > columns)
             i++;
         color = DIM;
-        append(line, LINE, hints[i]);
+        append(line, LINE, at_trash() ? "Right-click: put back, delete forever or empty the Trash" : hints[i]);
     }
     draw_fill(0, y, width, ROW, BAR);
     draw_bytes(8, y + 1, line, min((int)strlen(line), columns), color, BAR);
@@ -460,7 +478,8 @@ static int menu_top(void) { return max(min(menu_y, height - MENU_HEIGHT), 0); }
 
 static int menu_enabled(int i)
 {
-    return i == M_PASTE ? clip[0] != 0 : i == M_NEW_FILE || i == M_NEW_FOLDER ? 1
+    return i == M_TRASH ? !at_trash() || current_name()[0] : i == M_EMPTY ? at_trash() && count > 1
+         : i == M_PASTE ? clip[0] != 0 : i == M_NEW_FILE || i == M_NEW_FOLDER ? 1
          : i == M_OPEN ? current() != 0 : current_name()[0] != 0;
 }
 
@@ -474,7 +493,9 @@ static void draw_menu(void)
         int on = menu_enabled(i), row = y + 4 + i * ROW;
         uint32_t back = i == menu_selected && on ? SELECT : EDGE;
         draw_fill(x + 2, row, MENU_WIDTH - 4, ROW, back);
-        draw_text(x + 10, row + 1, menu[i], on ? TEXT : DIM, back);
+        const char *label = i == M_TRASH && at_trash() ? "Put back"
+                          : i == M_DELETE && in_trash() ? "Delete forever" : menu[i];
+        draw_text(x + 10, row + 1, label, on ? TEXT : DIM, back);
     }
 }
 
@@ -585,6 +606,9 @@ static void finish_prompt(void)
     select_name(input);
 }
 
+static int free_name(const char *folder, const char *name, char out[NAME]);
+static void take_origin(const char *name, char out[PATH_SIZE]);
+
 static void delete_target(int everything)
 {
     char path[PATH_SIZE];
@@ -600,9 +624,143 @@ static void delete_target(int everything)
         return;
     }
     say("Deleted ", target, "", 0);
+    if (at_trash()) {
+        char from[PATH_SIZE];
+        take_origin(target, from);
+    }
     if (is_clip(target))
         clip[0] = '\0';
     load();
+}
+
+/* Finds where `name` in the Trash came from and takes it off the list.
+   Something that isn't on it goes to /home. */
+static void take_origin(const char *name, char out[PATH_SIZE])
+{
+    static char list[8192];
+    int length = 0, kept = 0, n, file = file_open(TRASH "/" ORIGINS, READ_ONLY);
+    join_path(out, "/home", name);
+    if (file < 0)
+        return;
+    while (length < (int)sizeof list && (n = file_read(file, list + length, sizeof list - (size_t)length)) > 0)
+        length += n;
+    file_close(file);
+    for (int at = 0, end; at < length; at = end + 1) {
+        for (end = at; end < length && list[end] != '\n'; end++)
+            ;
+        if (end == length)
+            break; /* cut short */
+        size_t size = strlen(name);
+        list[end] = '\0';
+        if (starts_with(list + at, name) && list[at + (int)size] == '\t') {
+            copy_text(out, PATH_SIZE, list + at + size + 1);
+            continue;
+        }
+        list[end] = '\n';
+        memmove(list + kept, list + at, (size_t)(end + 1 - at));
+        kept += end + 1 - at;
+    }
+    if ((file = file_open(TRASH "/" ORIGINS, WRITE_ONLY | TRUNCATE)) >= 0) {
+        file_write(file, list, (size_t)kept);
+        file_close(file);
+    }
+}
+
+static void move_to_trash(const char *name)
+{
+    char from[PATH_SIZE], to[PATH_SIZE], stored[NAME], what[NAME];
+    copy_text(what, NAME, name); /* load changes the list it may point into */
+    join_path(from, cwd, what);
+    make_folder(TRASH);
+    if (!free_name(TRASH, what, stored)) {
+        say("The Trash has too many things called ", what, ": empty it first", 1);
+        return;
+    }
+    join_path(to, TRASH, stored);
+    int code = rename_path(from, to);
+    if (code < 0) {
+        say_failed("Can't delete ", what, code);
+        return;
+    }
+    int file = file_open(TRASH "/" ORIGINS, WRITE_ONLY | CREATE | APPEND);
+    if (file >= 0) {
+        file_write(file, stored, strlen(stored));
+        file_write(file, "\t", 1);
+        file_write(file, from, strlen(from));
+        file_write(file, "\n", 1);
+        file_close(file);
+    }
+    copy_text(last_trashed, NAME, stored);
+    if (is_clip(what))
+        clip[0] = '\0';
+    say("Moved ", what, " to the Trash. Ctrl+Z puts it back", 0);
+    load();
+}
+
+static void put_back(const char *name)
+{
+    char from[PATH_SIZE], to[PATH_SIZE], folder[PATH_SIZE], what[NAME], back[NAME];
+    struct entry entry;
+    copy_text(what, NAME, name);
+    join_path(from, TRASH, what);
+    if (!what[0] || get_info(from, &entry) < 0) {
+        say("Nothing to put back", "", "", 1);
+        return;
+    }
+    take_origin(what, to);
+    copy_text(folder, PATH_SIZE, to);
+    size_t end = strlen(to) - strlen(base_name(to));
+    folder[end > 1 ? end - 1 : 1] = '\0';
+    if (!is_folder(folder))
+        copy_text(folder, PATH_SIZE, "/home"); /* its folder has gone */
+    int code = EXISTS;
+    if (free_name(folder, base_name(to), back)) {
+        join_path(to, folder, back);
+        code = rename_path(from, to);
+    }
+    last_trashed[0] = '\0';
+    if (code < 0)
+        say_failed("Can't put back ", what, code);
+    else
+        say("Put back ", to, "", 0);
+    load();
+    if (code >= 0 && !strcmp(folder, cwd))
+        select_name(back);
+}
+
+static void open_trash(void)
+{
+    make_folder(TRASH);
+    copy_text(cwd, PATH_SIZE, TRASH);
+    search[0] = '\0';
+    selected = top = 0;
+    load();
+}
+
+static void empty_trash(void)
+{
+    int code = remove_path(TRASH, 1);
+    mode = BROWSE;
+    last_trashed[0] = '\0';
+    if (starts_with(clip, TRASH "/"))
+        clip[0] = '\0';
+    if (code < 0)
+        say_failed("Can't empty ", "the Trash", code);
+    else
+        say("Emptied the Trash", "", "", 0);
+    open_trash();
+}
+
+/* Del: into the Trash, or for good if it is there (or is the Trash). */
+static void delete_item(void)
+{
+    const char *name = current_name();
+    char path[PATH_SIZE];
+    join_path(path, cwd, name);
+    if (!name[0] || in_trash() || !strcmp(path, TRASH))
+        start_prompt(CONFIRM_DELETE);
+    else
+        move_to_trash(name);
 }
 
 static void copy_to_clip(int cut)
@@ -617,8 +775,8 @@ static void copy_to_clip(int cut)
     say(cut ? "Cut " : "Copied ", name, ": open a folder and press Ctrl+V to paste", 0);
 }
 
-/* `name`, or name-copy, name-copy2... if that is taken here. 0 if all are. */
-static int free_name(const char *name, char out[NAME])
+/* `name`, or name-copy, name-copy2... if that is taken in `folder`. 0 if all are. */
+static int free_name(const char *folder, const char *name, char out[NAME])
 {
     char path[PATH_SIZE], end[NAME], number[12];
     struct entry entry;
@@ -639,7 +797,7 @@ static int free_name(const char *name, char out[NAME])
             return 0;
         copy_text(out, (size_t)min(room, dot + 1), name);
         append(out, NAME, end);
-        join_path(path, cwd, out);
+        join_path(path, folder, out);
         if (get_info(path, &entry) < 0)
             return 1;
     }
@@ -696,7 +854,7 @@ static void paste(void)
         say(name, " is already in this folder", "", 0);
         return;
     }
-    if (!free_name(name, new_name)) {
+    if (!free_name(cwd, name, new_name)) {
         say("Can't paste ", name, ": too many copies already", 1);
         return;
     }
@@ -728,11 +886,18 @@ static void pick_from_menu(int i)
     case M_OPEN: open_item(); break;
     case M_PREVIEW: preview = 1; break;
     case M_RENAME: start_prompt(RENAME); break;
-    case M_DELETE: start_prompt(CONFIRM_DELETE); break;
+    case M_DELETE: delete_item(); break;
     case M_COPY: case M_CUT: copy_to_clip(i == M_CUT); break;
     case M_PASTE: paste(); break;
     case M_NEW_FILE: start_prompt(NEW_FILE); break;
     case M_NEW_FOLDER: start_prompt(NEW_FOLDER); break;
+    case M_TRASH:
+        if (at_trash())
+            put_back(current_name());
+        else
+            open_trash();
+        break;
+    case M_EMPTY: start_prompt(CONFIRM_EMPTY); break;
     }
 }
 
@@ -757,9 +922,12 @@ static void prompt_key(int k)
             menu_selected = (menu_selected + (k == KEY_UP ? MENU_ITEMS - 1 : 1)) % MENU_ITEMS;
         else if (k == ENTER)
             pick_from_menu(menu_selected);
-    } else if (mode == CONFIRM_DELETE || mode == CONFIRM_DELETE_ALL) {
+    } else if (mode == CONFIRM_DELETE || mode == CONFIRM_DELETE_ALL || mode == CONFIRM_EMPTY) {
         if (lower(k) == 'y') {
-            delete_target(mode == CONFIRM_DELETE_ALL);
+            if (mode == CONFIRM_EMPTY)
+                empty_trash();
+            else
+                delete_target(mode == CONFIRM_DELETE_ALL);
         } else {
             mode = BROWSE;
             say("Kept it", "", "", 0);
@@ -811,7 +979,9 @@ static void press(int k)
         search[0] = '\0';
         filter();
         break;
-    case KEY_DELETE: start_prompt(CONFIRM_DELETE); break;
+    case KEY_DELETE: delete_item(); break;
+    case CTRL('Z'): put_back(last_trashed); break;
+    case CTRL('T'): open_trash(); break;
     case CTRL('C'): case CTRL('X'): copy_to_clip(k == CTRL('X')); break;
     case CTRL('V'): paste(); break;
     case CTRL('N'): start_prompt(NEW_FILE); break;

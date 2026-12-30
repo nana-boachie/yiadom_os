@@ -430,6 +430,12 @@ static void read_line(char *line)
 
 enum { MAX_STAGES = 6 };
 
+/* A single quote groups words only where a word begins: don't stays as is. */
+static int opens_quote(const char *line, const char *c)
+{
+    return c == line || strchr(" <>&|", c[-1]);
+}
+
 struct stage {
     int argc;
     char *argv[ARG_MAX];
@@ -446,7 +452,8 @@ struct parsed {
 };
 
 /* Splits `line` into commands joined by | and their words, in `storage`.
-   Double quotes group words, a backslash escapes the next character,
+   Double quotes group words, and so do single quotes that begin a word
+   (don't is one word); a backslash escapes the next character,
    < file feeds the first command, > or >> file takes the last one's
    output, and a final & runs the line in the background. */
 static const char *parse(const char *line, char *storage, struct parsed *p)
@@ -493,10 +500,12 @@ static const char *parse(const char *line, char *storage, struct parsed *p)
             expect = &p->redirect;
         } else {
             char *word = out;
-            int quoted = 0;
+            char quoted = 0;
             while (*c && (quoted || !strchr(" <>&|", *c))) {
-                if (*c == '"')
-                    quoted = !quoted;
+                if (quoted ? *c == quoted : *c == '"' || (*c == '\'' && opens_quote(line, c)))
+                    quoted = quoted ? 0 : *c;
+                else if (quoted == '\'')
+                    *out++ = *c;
                 else if (*c == '\\' && c[1])
                     *out++ = *++c;
                 else
@@ -763,13 +772,21 @@ static int find_var(const char *name, size_t length)
     return -1;
 }
 
-/* Replaces $name, $0..$9 and $? in `in`. 0 if the result doesn't fit. */
+/* Replaces $name, $0..$9 and $? in `in`, except inside single quotes. 0 if the result doesn't fit. */
 static int expand(const char *in, char *out, size_t size)
 {
     size_t n = 0;
-    char number[12];
+    char number[12], quoted = 0;
     for (const char *c = in; *c;) {
         const char *value;
+        if (quoted ? *c == quoted : *c == '"' || (*c == '\'' && opens_quote(in, c)))
+            quoted = quoted ? 0 : *c;
+        if (quoted == '\'') {
+            if (n + 1 >= size)
+                return 0;
+            out[n++] = *c++;
+            continue;
+        }
         if (*c == '\\' && c[1]) { /* keep escapes for the parser: \$ stays */
             if (n + 2 >= size)
                 return 0;
@@ -848,6 +865,67 @@ void shell_cmd_set(int argc, char **argv)
     }
 }
 
+/* ---- "did you mean" ---------------------------------------------------- */
+
+/* How many letters to add, drop, change or swap to turn a into b. */
+static int distance(const char *a, const char *b)
+{
+    uint8_t rows[3][FS_NAME_MAX + 1];
+    int n = (int)strlen(b);
+    for (int j = 0; j <= n; ++j)
+        rows[0][j] = (uint8_t)j;
+    int i = 1;
+    for (; a[i - 1]; ++i) {
+        uint8_t *now = rows[i % 3], *last = rows[(i + 2) % 3], *before = rows[(i + 1) % 3];
+        now[0] = (uint8_t)i;
+        for (int j = 1; j <= n; ++j) {
+            int best = last[j - 1] + (a[i - 1] != b[j - 1]);
+            if (last[j] + 1 < best)
+                best = last[j] + 1;
+            if (now[j - 1] + 1 < best)
+                best = now[j - 1] + 1;
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] && before[j - 2] + 1 < best)
+                best = before[j - 2] + 1;
+            now[j] = (uint8_t)best;
+        }
+    }
+    return rows[(i - 1) % 3][n];
+}
+
+/* The command someone who typed `name` probably wanted, or 0. */
+static const char *closest_command(const char *name)
+{
+    /* what other systems call them */
+    static const char *const known[][2] = {
+        {"dir", "ls"}, {"sl", "ls"}, {"copy", "cp"}, {"move", "mv"}, {"ren", "mv"}, {"del", "rm"}, {"erase", "rm"},
+        {"rmdir", "rm"}, {"md", "mkdir"}, {"type", "cat"}, {"more", "cat"}, {"less", "cat"}, {"cls", "clear"},
+        {"edit", "vi"}, {"nano", "vi"}, {"vim", "vi"}, {"notepad", "vi"}, {"man", "help"}, {"quit", "exit"},
+        {"logout", "exit"}, {"curl", "fetch"}, {"wget", "fetch"}, {"ipconfig", "net"}, {"ifconfig", "net"},
+        {"time", "date"}, {"top", "ps"}, {"free", "mem"}, {"explorer", "files"}, {"restart", "reboot"},
+        {"poweroff", "shutdown"},
+    };
+    for (unsigned i = 0; i < sizeof known / sizeof known[0]; ++i)
+        if (!strcmp(known[i][0], name))
+            return known[i][1];
+    size_t length = strlen(name);
+    if (length < 2 || length >= FS_NAME_MAX)
+        return 0;
+    const char *found = 0;
+    int best = length < 5 ? 2 : 3; /* must be closer than this */
+    for (unsigned i = 0; i < shell_command_count; ++i) {
+        int d = distance(name, shell_commands[i].name);
+        if (d < best)
+            best = d, found = shell_commands[i].name;
+    }
+    struct fs_node *bin = fs_lookup(0, "/bin");
+    for (struct fs_node *c = bin ? bin->children : 0; c; c = c->next) {
+        int d = distance(name, c->name);
+        if (d < best)
+            best = d, found = c->name;
+    }
+    return found;
+}
+
 /* ---- running a line ---------------------------------------------------- */
 
 static int run_line(const char *raw)
@@ -879,7 +957,11 @@ static int run_line(const char *raw)
             if (!strcmp(s->argv[0], shell_commands[j].name))
                 s->command = &shell_commands[j];
         if (!s->command && !process_find(shell_cwd, s->argv[0])) {
-            kprintf("%s: command not found (type 'help')\n", s->argv[0]);
+            const char *guess = closest_command(s->argv[0]);
+            if (guess)
+                kprintf("%s: command not found. Did you mean '%s'?\n", s->argv[0], guess);
+            else
+                kprintf("%s: command not found (type 'help')\n", s->argv[0]);
             return 127;
         }
         builtins += s->command != 0;

@@ -141,10 +141,47 @@ void commands_print_banner(void)
     if (motd && !motd->is_dir) {
         write_bytes(motd->data, motd->size);
     }
+    if (desktop_active())
+        kprintf("Click Menu at the top left to open an app.\n");
     kprintf("Type 'help' to see what you can do.\n\n");
 }
 
 /* ---- shell commands --------------------------------------------------- */
+
+/* By task, each with an example. Anything left out ends up in More. */
+static const char *const topics[][3] = {
+    {"Files", "ls cd pwd cat cp mv rm mkdir touch tree find write", "ls /home     cp notes.txt old.txt     rm old.txt"},
+    {"Editing", "vi files paint", "vi notes.txt     (:help inside vi lists its keys)"},
+    {"Text", "echo grep head tail sort uniq upper wc", "head -n 5 notes.txt     ls /bin | grep r"},
+    {"Internet", "net ping host fetch", "ping example.com     fetch http://example.com/"},
+    {"Time", "date cal clock uptime calc sleep", "calc (2+3)*7     cal"},
+    {"Fun", "snake paint primes guess ai", "snake     ai say Once upon a"},
+    {"System", "mem df ps kill jobs fg sync uname cpu reboot shutdown", "mem     shutdown"},
+    {"Shell", "help clear history sh set exit", "help cp     echo hi > a.txt"},
+    {"More", 0, 0},
+};
+enum { TOPICS = sizeof topics / sizeof topics[0], INDENT = 10 };
+
+static int in_topics(const char *name)
+{
+    size_t n = strlen(name);
+    for (unsigned g = 0; g < TOPICS; ++g)
+        for (const char *at = topics[g][1]; at; at = strchr(at, ' '), at += at != 0)
+            if (!strncmp(at, name, n) && (at[n] == ' ' || !at[n]))
+                return 1;
+    return 0;
+}
+
+static void help_name(const char *name, unsigned *column, unsigned columns)
+{
+    unsigned length = (unsigned)strlen(name) + 1;
+    if (*column + length > columns) {
+        kprintf("\n%-10s", "");
+        *column = INDENT;
+    }
+    kprintf("%s ", name);
+    *column += length;
+}
 
 static void cmd_help(int argc, char **argv)
 {
@@ -162,47 +199,43 @@ static void cmd_help(int argc, char **argv)
             fail("help", argv[1], "no such command");
         return;
     }
-    static const char *const groups[] = {"Files", "Time", "System", "Shell", "Programs"};
+    unsigned columns, rows;
+    console_size(&columns, &rows);
     struct fs_node *bin = fs_lookup(shell_cwd, "/bin");
-    for (unsigned g = 0; g < 5; ++g) {
+    for (unsigned g = 0; g < TOPICS; ++g) {
         uint8_t saved = console_get_color();
         console_set_color(HEADING_COLOR);
-        kprintf("%-9s", groups[g]);
+        kprintf("%-10s", topics[g][0]);
         console_set_color(saved);
-        unsigned column = 9;
-        for (unsigned i = 0; i < shell_command_count; ++i) {
-            if (strcmp(shell_commands[i].group, groups[g]))
-                continue;
-            unsigned length = (unsigned)strlen(shell_commands[i].name) + 1;
-            if (column + length > 79) {
-                kprintf("\n         ");
-                column = 9;
-            }
-            kprintf("%s ", shell_commands[i].name);
-            column += length;
+        unsigned column = INDENT;
+        for (const char *at = topics[g][1]; at && *at;) {
+            char name[FS_NAME_MAX];
+            unsigned n = 0;
+            while (*at && *at != ' ')
+                name[n++] = *at++;
+            name[n] = 0;
+            at += *at == ' ';
+            help_name(name, &column, columns);
         }
-        /* Programs in /bin, which run in ring 3 with their own memory. */
-        for (struct fs_node *c = g == 4 && bin ? bin->children : 0; c; c = c->next) {
-            if (!c->is_dir) {
-                if (column + strlen(c->name) + 1 > 79) {
-                    kprintf("\n         ");
-                    column = 9;
-                }
-                kprintf("%s ", c->name);
-                column += (unsigned)strlen(c->name) + 1;
-            }
+        if (g == TOPICS - 1) {
+            for (unsigned i = 0; i < shell_command_count; ++i)
+                if (!in_topics(shell_commands[i].name))
+                    help_name(shell_commands[i].name, &column, columns);
+            for (struct fs_node *c = bin ? bin->children : 0; c; c = c->next)
+                if (!c->is_dir && !in_topics(c->name))
+                    help_name(c->name, &column, columns);
         }
         kprintf("\n");
+        if (topics[g][2] && rows > 30) { /* text mode has no room for them */
+            console_set_color(0x08);
+            kprintf("%-10s%s\n", "", topics[g][2]);
+            console_set_color(saved);
+        }
     }
-    kprintf("\n'help <command>' explains one. 'command > file' saves output, >> appends,\n"
-            "< file feeds a file in, and a | b sends a's output into b.\n"
-            "Keys: Up/Down history, Left/Right/Home/End edit, Tab completes, Ctrl+L clears.\n"
-            "Programs run in their own protected memory; Ctrl+C stops one,\n"
-            "'name &' runs one in the background (see jobs, fg, kill %%1).\n");
+    kprintf("\n'help cp' explains one command. Up/Down bring back what you typed,\n"
+            "Tab finishes a name, Ctrl+C stops a program.\n");
     if (desktop_active())
-        kprintf("Desktop: Alt+Shift+Enter new terminal, Alt+Q or exit closes one, Alt+Tab/arrows/1-8\n"
-                "or a click moves between them, Alt+M makes one the main, Alt+F full screen.\n"
-                "Alt+H shows all the desktop keys. Try 'clock &', 'paint &' or 'snake'.\n");
+        kprintf("Click Menu for apps; Alt+H lists the desktop's keys.\n");
 }
 
 static void cmd_clear(int argc, char **argv)
@@ -580,6 +613,14 @@ static void cmd_shutdown(int argc, char **argv)
     kprintf("It is now safe to turn off your computer.\n");
     for (;;)
         __asm__ volatile("hlt");
+}
+
+void commands_power_off(int restart)
+{
+    if (restart)
+        cmd_reboot(0, 0);
+    else
+        cmd_shutdown(0, 0);
 }
 
 /* ---- table ------------------------------------------------------------ */

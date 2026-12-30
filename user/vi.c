@@ -20,7 +20,7 @@ enum {
     NONE = 0x7FFFFFFF, /* no place, or past every place */
 };
 
-enum { ENTER = 10, BACKSPACE = 8, ESC = 27, CLICK = 0x200, DRAG, NO_KEY };
+enum { ENTER = 10, BACKSPACE = 8, ESC = 27, CLICK = 0x200, DRAG, PASTE, NO_KEY };
 #define CTRL(c) ((c) & 0x1F)
 
 /* Colours: background * 16 + foreground. */
@@ -44,6 +44,7 @@ static const char help[] =
     "          same key again (dd cc yy >>). D C S s Y. Objects: iw aw iW\n"
     "          aW i\" a\" i' a' i( a( i{ a{ i[ a[ i< a< ip ap\n"
     " paste    p P  \"a to \"z name registers (\"A appends), \"_ discards\n"
+    "          \"+p or Alt+V pastes what another tile copied\n"
     " macros   qa ... q records into a, @a plays it, @@ again, @: last :\n"
     " visual   v V Ctrl+V, then d c y < > ~ u U r J p I A : o gv\n"
     " search   / ? n N * #  (. * \\+ \\= ^ $ [a-z] \\< \\> \\s \\d \\w)  :noh\n"
@@ -68,7 +69,7 @@ static byte undo_store[UNDO_CAP];
 static int undo_top, redo_top = UNDO_CAP, depth, saved_depth;
 
 /* Registers: 0 is "", 1-26 are "a to "z, 27 is "0, 28 is for :move. */
-enum { REG_YANK = 27, REG_HIDDEN, REGS };
+enum { REG_YANK = 27, REG_HIDDEN, REG_CLIP /* "+ */, REGS };
 static byte reg_store[REG_CAP];
 static int reg_used, reg_start, reg_full, unnamed;
 static struct reg {
@@ -468,7 +469,7 @@ static int undo(int redo)
 
 static int reg_index(int r)
 {
-    return r == '"' ? 0 : r == '0' ? REG_YANK : is_alpha(r) ? lower(r) - 'a' + 1 : -1;
+    return r == '+' ? REG_CLIP : r == '"' ? 0 : r == '0' ? REG_YANK : is_alpha(r) ? lower(r) - 'a' + 1 : -1;
 }
 
 static void reg_cut(int where, int length)
@@ -536,7 +537,7 @@ static int reg_target(int r, int yanking)
 {
     if (r == '_')
         return -1;
-    int i = is_alpha(r) ? reg_index(r) : yanking ? REG_YANK : 0;
+    int i = is_alpha(r) || r == '+' ? reg_index(r) : yanking ? REG_YANK : 0;
     reg_begin(i, r >= 'A' && r <= 'Z');
     unnamed = i;
     return i;
@@ -549,11 +550,23 @@ static void yank(int r, int a, int b, int kind, int yanking)
         reg_add(t + a, b - a);
         reg_finish(i, kind);
     }
+    if (r == '+' || (yanking && !r))
+        clipboard_set(t + a, (size_t)(b - a)); /* for the other tiles */
+}
+
+/* Fetches what was copied, here or in another tile, into "+. */
+static void load_clipboard(void)
+{
+    reg_begin(REG_CLIP, 0);
+    reg_used += clipboard_get(reg_store + reg_used, (size_t)(REG_CAP - reg_used));
+    reg_finish(REG_CLIP, reg_used > reg_start && reg_store[reg_used - 1] == '\n' ? LINES : EXCLUSIVE);
 }
 
 /* The register named r, or 0 if it is empty. */
 static const struct reg *reg_of(int r)
 {
+    if (r == '+')
+        load_clipboard();
     int i = !r || r == '"' ? unnamed : reg_index(r);
     return i < 0 || !regs[i].length ? 0 : &regs[i];
 }
@@ -652,6 +665,12 @@ static int read_input_key(void)
         close_window();
     if (e.kind == EVENT_KEY)
         return e.key;
+    if (e.kind == EVENT_PASTE || (e.kind == EVENT_MOUSE_DOWN && e.buttons & 2))
+        return PASTE;
+    if (e.kind == EVENT_MOUSE_UP && mode == 'v') {
+        int a = min(visual_start, cur), b = max(visual_start, cur); /* selecting copies */
+        clipboard_set(t + a, (size_t)(min(b + 1, n) - a));
+    }
     if (e.kind == EVENT_REDRAW) {
         window_w = e.x;
         window_h = e.y;
@@ -1883,6 +1902,11 @@ static void insert_mode(int count, int kind)
             moved = 1;
             cur = line_end(cur);
             break;
+        case PASTE:
+            r = reg_of('+');
+            if (r && insert(cur, reg_text(r), r->length))
+                cur += r->length;
+            break;
         case CLICK:
             moved = 1;
             cur = mouse_at;
@@ -3098,6 +3122,9 @@ static void normal(void)
         cur = mouse_at;
         fix_cursor();
         set_want();
+        break;
+    case PASTE:
+        paste('+', 1, 1);
         break;
     case DRAG:
         visual('v', press_at, mouse_at);

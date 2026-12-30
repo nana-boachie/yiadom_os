@@ -7,7 +7,7 @@ enum {
     APPEND_FILE, SPAWN, WAIT, OPEN, CLOSE, READ, WRITE_TO, SEEK, STAT, READ_DIR,
     MAKE_DIR, REMOVE, RENAME, COLOR, DATE, CHANGE_DIR, CURRENT_DIR, MOUSE, WINDOW_OPEN, WINDOW_DRAW,
     WINDOW_EVENT, WINDOW_CLOSE, NET_INFO, RESOLVE, PING, TCP_CONNECT, TCP_SEND, TCP_RECEIVE, TCP_CLOSE, AI_LEARN,
-    AI_SAY, AI_STATS, AI_FORGET, SCREEN, TERMINAL,
+    AI_SAY, AI_STATS, AI_FORGET, SCREEN, TERMINAL, CLIPBOARD,
 };
 
 enum { INPUT = 0, ERRORS = 2 }; /* handles that are always open */
@@ -217,12 +217,38 @@ void set_color(int color)
 
 /* ---- input ---------------------------------------------------------------- */
 
+static int input; /* the open file read_line reads, or 0 */
+
 int read_line(char *line, size_t size)
 {
     flush();
-    int n = syscall(READ_LINE, PTR(line), size - 1, 0);
+    int n = syscall(READ_LINE, PTR(line), size - 1, (uint32_t)input);
     line[n > 0 ? n : 0] = '\0';
     return n < 0 ? -1 : n;
+}
+
+int read_from(const char *program, const char *path)
+{
+    int file = path ? file_open(path, READ_ONLY) : 0;
+    if (file >= 0 && path && is_folder(path))
+        file = IS_FOLDER;
+    if (file < 0) {
+        fail(program, path, file);
+        return 0;
+    }
+    input = file;
+    return 1;
+}
+
+const char *operand(int argc, char **argv, int nth, const char *valued)
+{
+    for (int i = 1; i < argc; i++) {
+        if (valued && !strcmp(argv[i], valued))
+            i++;
+        else if ((argv[i][0] != '-' || !argv[i][1]) && !nth--)
+            return argv[i];
+    }
+    return 0;
 }
 
 int read_input(void *buffer, size_t size)
@@ -552,6 +578,19 @@ int window_event(struct event *event, uint32_t timeout_ms)
 {
     window_flush();
     return syscall(WINDOW_EVENT, timeout_ms, 0, PTR(event)) == 1;
+}
+
+/* ---- the clipboard ----------------------------------------------------------- */
+
+void clipboard_set(const void *text, size_t length)
+{
+    syscall(CLIPBOARD, PTR(text), length, 0);
+}
+
+int clipboard_get(void *buffer, size_t size)
+{
+    int n = syscall(CLIPBOARD, PTR(buffer), size, 1);
+    return n < 0 ? 0 : n;
 }
 
 /* ---- the network ------------------------------------------------------------ */

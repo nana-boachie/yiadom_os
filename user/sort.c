@@ -1,4 +1,4 @@
-/* sort [-r] [-n]: the input lines in order. -n compares them as numbers,
+/* sort [-r] [-n] [file]: the lines of a file or the input in order. -n compares them as numbers,
    -r reverses the order. */
 #include "sys.h"
 
@@ -31,6 +31,8 @@ int main(int argc, char **argv)
 {
     int reverse = has_flag(argc, argv, "-r"), numeric = has_flag(argc, argv, "-n"), gap = 1;
     char **lines;
+    if (!read_from("sort", operand(argc, argv, 0, 0)))
+        return 1;
     int count = read_all_lines(&lines);
     if (count < 0) {
         print("sort: not enough memory\n");

@@ -7,11 +7,14 @@
    first one on the left and the rest stacked on the right, with a status
    bar on top. Alt+Enter opens a terminal, Alt+Q closes one, Alt+Tab,
    Alt+arrows, Alt+1..8 or a click move the focus, Alt+M makes the focused
-   terminal the main one and Alt+F shows it full screen. */
+   terminal the main one and Alt+F shows it full screen. Each tile has a
+   title bar with full-screen and close buttons, and the Menu button (Alt+A)
+   opens programs. Dragging over a terminal copies text. */
 int desktop_start(void);              /* graphics mode and the first terminal; 0 = no graphics */
 __attribute__((noreturn)) void desktop_run(void); /* draws and handles keys, forever */
 int desktop_active(void);
 void desktop_hotkey(int key);         /* from the keyboard interrupt, Alt held */
+int desktop_takes_keys(void);         /* the menu or key list is open: it gets every key */
 struct terminal;
 /* Turns screen pixels into a cell of t (may fall outside it); 0 if t is hidden. */
 int desktop_cell_at(const struct terminal *t, int32_t *x, int32_t *y);
@@ -26,6 +29,10 @@ struct window_draw {
     const char *text;
     uint32_t length;
 };
+/* The clipboard, shared by the terminals and programs. Setting it copies
+   the text; getting it copies at most `size` bytes and returns how many. */
+int desktop_clipboard_set(const char *text, uint32_t length); /* 0 if out of memory */
+uint32_t desktop_clipboard_get(char *out, uint32_t size);
 struct window_event;
 struct task;
 struct terminal *desktop_window_open(struct task *owner); /* 0: no desktop, or no room */

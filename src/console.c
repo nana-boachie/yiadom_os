@@ -4,6 +4,7 @@
 #include "io.h"
 #include "kstring.h"
 #include "serial.h"
+#include "timer.h"
 #include <stddef.h>
 
 enum { STATUS_COLOR = 0x1F, VGA_WIDTH = 80, VGA_HEIGHT = 25 };
@@ -392,6 +393,7 @@ void console_place_cursor(unsigned at_row, unsigned at_column)
 int console_cell_at(int32_t x, int32_t y, unsigned *at_row, unsigned *at_column)
 {
     struct terminal *t = console_terminal();
+    t->mouse_tick = timer_ticks(); /* the desktop leaves its clicks alone */
     if (!desktop_active()) {  /* text mode: 8 x 16 pixel cells from the top left */
         x /= 8;
         y = y / 16 - (int32_t)t->top;

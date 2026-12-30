@@ -13,7 +13,8 @@ typedef void (*console_capture_fn)(char c, void *context);
 enum { MAX_COLUMNS = 128, TERMINAL_KEYS = 128, WINDOW_EVENTS = 32 };
 
 /* A program's window is a tile too: the same struct, with no text cells. */
-enum { EVENT_REDRAW = 1, EVENT_KEY, EVENT_MOUSE_DOWN, EVENT_MOUSE_UP, EVENT_MOUSE_MOVE, EVENT_CLOSE };
+enum { EVENT_REDRAW = 1, EVENT_KEY, EVENT_MOUSE_DOWN, EVENT_MOUSE_UP, EVENT_MOUSE_MOVE, EVENT_CLOSE,
+       EVENT_PASTE /* the user wants the clipboard put in */ };
 struct window_event {
     uint16_t type, key;  /* key: for EVENT_KEY */
     int16_t x, y;        /* mouse position in the window; size for EVENT_REDRAW */
@@ -45,6 +46,9 @@ struct terminal {
     uint16_t *shown;              /* what is on the screen now */
     int drawn_cursor;             /* cell with the cursor drawn, -1 none */
     uint8_t repaint;
+    uint8_t title_shown;          /* how the title bar was last drawn */
+    uint32_t mouse_tick;          /* when a program here last read the mouse */
+    char title[16];
     /* program windows */
     uint8_t is_window, redraw, close_asked, close_sent;
     uint32_t close_deadline;      /* timer tick: stop the program if it is still open */

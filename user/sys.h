@@ -52,6 +52,12 @@ void set_color(int color);
 /* Reads one line without its newline: typed, piped in or from < file. Its
    length, or -1 at the end of the input (Ctrl+D when typing). */
 int read_line(char *line, size_t size);
+/* Makes read_line and read_all_lines read a file instead; nothing changes
+   for path 0. 0 (after saying why) if it can't be opened. */
+int read_from(const char *program, const char *path);
+/* The nth argument that isn't an option (-x), nor the value after `valued`;
+   0 if there are fewer. */
+const char *operand(int argc, char **argv, int nth, const char *valued);
 int read_input(void *buffer, size_t size); /* raw bytes; 0 at the end */
 /* Every line of input, in memory: how many, or -1 if it doesn't fit. */
 int read_all_lines(char ***lines);
@@ -80,6 +86,10 @@ struct mouse {
 };
 int mouse_now(struct mouse *m);  /* 0 without a mouse */
 int mouse_wait(struct mouse *m); /* until it differs from *m */
+
+/* The clipboard, shared with the terminals and other programs. */
+void clipboard_set(const void *text, size_t length);
+int clipboard_get(void *buffer, size_t size); /* how many bytes it copied */
 
 /* ---- files ----
    Calls return 0 or more when they work, and minus an error code if not. */
@@ -125,7 +135,8 @@ enum {
 /* ---- windows ----
    A tile on the desktop to draw in with 0xRRGGBB colours. Drawing is sent
    in batches, by window_flush and when waiting for an event. */
-enum { EVENT_REDRAW = 1, EVENT_KEY, EVENT_MOUSE_DOWN, EVENT_MOUSE_UP, EVENT_MOUSE_MOVE, EVENT_CLOSE };
+enum { EVENT_REDRAW = 1, EVENT_KEY, EVENT_MOUSE_DOWN, EVENT_MOUSE_UP, EVENT_MOUSE_MOVE, EVENT_CLOSE,
+       EVENT_PASTE /* Alt+V: put the clipboard in */ };
 #define FOREVER 0xFFFFFFFFu
 
 struct event {
